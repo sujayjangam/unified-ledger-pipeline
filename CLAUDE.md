@@ -274,7 +274,9 @@ Env vars (`.env.example` shows the format):
   A "Mark paid" on a shortened line also saves offset rows (#145, ADR-0052): the chain is
   worked out again from the bills when the card opens (`line_parts`), kept on the card, and
   trimmed to the amount on Confirm (`payment_rows`). Never store the simplification. A normal
-  line, or a chain with no open share behind a step, saves no rows.
+  line saves rows too, one hop each ([ADR-0064](docs/decisions/0064-every-payback-saves-its-bill-rows.md)),
+  so a payback's bills are decided once; only a chain with no open share behind a step saves
+  none. Whether a share is paid is always worked out from the rows, never a stored flag.
   Pure whole-cent maths in `app/services/balances.py` keeps currencies apart. It counts only entries tagged to the trip that have split rows. A failed read of bills or paybacks is shown as an error,
   never as "nobody owes anything". A split entry still with no payer after the fallback (account owner, else sender) is left out with a ⚠️ line,
   never guessed. A trip id from a button is loaded only through `member_trip`. The reply is
@@ -440,8 +442,9 @@ Env vars (`.env.example` shows the format):
   like an overpayment. A row on a bill the receiver didn't pay is an offset row: it counts only
   if the payback's offsets to each middle person are no more than that person's own rows, and
   every one fits, all or nothing (ADR-0052). A deleted bill someone other than the receiver
-  paid breaks its chain the same way: it is read with its payer (ADR-0052). Old paybacks have no rows
-  and clear a line's oldest bills first (`open_bill_shares`). No `ON DELETE` on its keys.
+  paid breaks its chain the same way: it is read with its payer (ADR-0052). A payback with no rows
+  (an old one until `scripts/backfill_payback_rows.py` gives it its rows, or one paying back an
+  overpayment) clears a line's oldest bills first (`open_bill_shares`). No `ON DELETE` on its keys.
 - `ON CONFLICT (idempotency_key) DO NOTHING` stops a double-tapped Confirm inserting twice
   ([ADR-0011](docs/decisions/0011-idempotency-key-over-update-id.md)). Duplicate webhook
   deliveries (`update_id`) are a different problem, deduped only in memory today.

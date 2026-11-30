@@ -762,7 +762,8 @@ async def test_mark_paid_keeps_parts_and_confirm_uses_snapshot(flow, monkeypatch
     await bot.handle_settle_button(update, flow)
     pending = flow.user_data['pending_settlements'][20]
     parts = pending['line_parts']
-    assert bool(parts) is shortened
+    # Every line keeps its bills now, a normal one too (ADR-0064).
+    assert len(parts) == (2 if shortened else 1)
     # Payer changes and Confirm must use the card, even if the stored bills have changed.
     for name in ('get_trip_split_entries', 'get_trip_settlements', '_load_bals_trip'):
         monkeypatch.setattr(bot, name, MagicMock(side_effect=AssertionError('Do not reload')))
@@ -773,11 +774,12 @@ async def test_mark_paid_keeps_parts_and_confirm_uses_snapshot(flow, monkeypatch
     update, _ = tap('settle:confirm')
     await bot.handle_settle_button(update, flow)
     writer.assert_called_once()
+    assert writer.call_args.kwargs['bills'] == payment_rows(parts, 3, amount)
     if shortened:
-        assert writer.call_args.kwargs['bills'] == payment_rows(parts, 3, amount)
         assert len(writer.call_args.kwargs['bills']) == 3
     else:
-        assert 'bills' not in writer.call_args.kwargs
+        assert writer.call_args.kwargs['bills'] == [
+            dict(transaction_id='dinner', for_id=3, payer_id=1, cents=6000)]
 
 
 async def test_outside_part_payment_clears_named_member_first(flow, monkeypatch):

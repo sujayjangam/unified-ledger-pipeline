@@ -231,8 +231,10 @@ use `ON CONFLICT (idempotency_key) DO NOTHING`; paybacks never affect spending t
 ## settlement_bills (revision `0011_settlement_bills`)
 
 Which bill shares a payback clears (ADR-0052). One row per person's share of one bill; one
-payback has as many rows as shares it pays. Old paybacks have none and still count, clearing a
-line's oldest bills first.
+payback has as many rows as shares it pays. Every "Mark paid" saves its rows (ADR-0064);
+`scripts/backfill_payback_rows.py` writes them for older paybacks, after the payback. A payback
+with none (an old one before the script runs, or one paying back an overpayment, with no bill
+behind it) still counts, clearing a line's oldest bills dated on or before it (ADR-0063).
 
 - **settlement_id**: BIGINT, NOT NULL, FK → `settlements.id`
 - **transaction_id**: TEXT, NOT NULL, FK → `raw_transactions.transaction_id` (a foreign key
