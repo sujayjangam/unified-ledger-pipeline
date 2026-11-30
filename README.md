@@ -188,8 +188,11 @@ the options turned down, and what it cost. The ones that shaped the system most:
   over can be in another currency. A payback is its own record, never spending. Paying more than is owed gets a warning
   and a "Confirm overpayment" button, not a refusal. Paying a line with a 💡 shortcut also marks
   the bills behind the shortcut as paid, so the bills match `/trip_bals` and anyone in the
-  family can pay the line in full. A typed amount and its prompt disappear once the card has
-  updated, with any error shown in the next prompt. After Confirm a fresh `/trip_bals` is sent
+  family can pay the line in full. A "Mark paid" payback saves the bill shares it paid when
+  it is confirmed, and a payback clears only bills dated on or before it
+  ([ADR-0063](docs/decisions/0063-paybacks-replay-in-date-order.md),
+  [ADR-0064](docs/decisions/0064-every-payback-saves-its-bill-rows.md)). A typed amount and
+  its prompt disappear once the card has updated, with any error shown in the next prompt. After Confirm a fresh `/trip_bals` is sent
   below the card; older reports stay where they are.
 - "💱 All in SGD", on a trip with any payment outside SGD: one line per family → receiver, every
   currency converted at the trip's rate and added up, with debts both ways between two families
