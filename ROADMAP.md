@@ -80,6 +80,13 @@ message itself for costs logged before it starts.
 
 **Recently shipped**, newest first. Each PR and ADR has the full story.
 
+- **2026-12-01: a payback clears only bills dated on or before it**
+  ([#186](https://github.com/sujayjangam/unified-ledger-pipeline/issues/186),
+  [ADR-0063](docs/decisions/0063-paybacks-replay-in-date-order.md)). A payback saved with no
+  bill rows was spread over today's bills on every read, so a bill logged after it could show
+  as paid and a bill it paid reopened. Bills and paybacks now replay in date order. Next:
+  every "Mark paid" saves its bill rows, and the old paybacks without rows get them by script.
+
 - **2026-11-22: "All in SGD" on `/trip_bals`**
   ([#171](https://github.com/sujayjangam/unified-ledger-pipeline/issues/171), amendments to
   ADR-0051, ADR-0053 and ADR-0056). A trip in several currencies couldn't be settled in one:

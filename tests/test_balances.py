@@ -151,6 +151,75 @@ def test_mixed_paybacks_replay_in_order_without_negative_shares():
     assert open_bill_shares(entries, {}, [named, old, old]) == {}
 
 
+# --- A payback clears only bills dated on or before it (#186). ---
+
+LEES = {3: 'Lee', 4: 'Lee'}
+
+
+def dated(transaction_id, day, splits, payer=1):
+    """A fictional bill Alice paid, with the business date the query reads as ISO text."""
+    return dict(bill(transaction_id, payer, splits), date=day)
+
+
+def lee_payback(cents, day='2026-11-20', **changes):
+    """Carol pays Alice for the Lee family, with no bill rows (a plain "Mark paid")."""
+    return dict(from_id=3, to_id=1, cents=cents, currency='SGD', date=day, **changes)
+
+
+def test_later_bill_never_takes_an_earlier_rowless_payback():
+    """The Lees pay their lodging in full on 20 Nov; tickets logged on 28 Nov stay open.
+
+    Replaying all bills first spread the 200 over both members' whole debts, Carol (the
+    giver) first: her tickets showed paid and Dave's lodging reopened by 10.
+    """
+    entries = [dated('lodging', '2026-10-19', {3: 100, 4: 100}),
+               dated('tickets', '2026-11-28', {3: 10, 4: 10})]
+    assert open_bill_shares(entries, LEES, [lee_payback(200)]) == {
+        ('tickets', 3): 10, ('tickets', 4): 10}
+    # Who owes whom is unchanged: the family still owes Alice the tickets.
+    assert unit_balances(entries, LEES, [lee_payback(200)]).lines == {
+        'SGD': {(('family', 'Lee'), 1): 20}}
+
+
+def test_bill_on_the_payback_day_counts_before_it():
+    """A bill dated the same day as the payback can be cleared by it."""
+    entries = [dated('lodging', '2026-11-20', {3: 100, 4: 100})]
+    assert open_bill_shares(entries, LEES, [lee_payback(200)]) == {}
+
+
+def test_overpayment_stays_owed_back_and_never_clears_a_later_bill():
+    """Carol hands over 250 for 200 owed: the 50 is owed back to her. Later tickets stay
+    open on the bill tab. Debt lines net only person to person (_owe), so Carol's own
+    ticket comes off Alice's 50 and Dave's stays a family line: two payments where
+    replaying all bills first gave one (Alice pays Carol 30). Each total is the same."""
+    entries = [dated('lodging', '2026-10-19', {3: 100, 4: 100}),
+               dated('tickets', '2026-11-28', {3: 10, 4: 10})]
+    assert open_bill_shares(entries, LEES, [lee_payback(250)]) == {
+        ('tickets', 3): 10, ('tickets', 4): 10}
+    assert unit_balances(entries, LEES, [lee_payback(250)]).lines == {
+        'SGD': {(('person', 1), 3): 40, (('family', 'Lee'), 1): 10}}
+
+
+def test_payback_with_rows_still_clears_a_later_dated_bill_it_names():
+    """A card dated before the bill it names (a booking logged at its stay date) still
+    finds that bill: it replays no earlier than the bills it names."""
+    entries = [dated('booking', '2026-12-05', {3: 100})]
+    payment = dict(row_payback('booking', for_id=3), date='2026-11-25')
+    assert open_bill_shares(entries, {}, [payment]) == {}
+    assert unit_balances(entries, {}, [payment]).lines == {'SGD': {}}
+
+
+def test_history_stays_in_input_order_when_replay_reorders():
+    """The paybacks screen reads history by position, so a payback replayed later (it
+    names a later bill) still reports in its own place."""
+    entries = [dated('early', '2026-11-01', {3: 100}), dated('late', '2026-12-05', {3: 40})]
+    later_card = dict(row_payback('late', for_id=3, cents=40), date='2026-11-02')
+    plain = dict(from_id=3, to_id=1, cents=100, currency='SGD', date='2026-11-03')
+    history = []
+    balances._fold_debts(entries, {}, [later_card, plain], history)
+    assert history == [((40,), {3: 40}), ((), {3: 100})]
+
+
 def entry(paid_by, splits, currency='SGD'):
     """Make a fictional bill without touching storage."""
     return {'currency': currency, 'paid_by': paid_by, 'splits': splits}

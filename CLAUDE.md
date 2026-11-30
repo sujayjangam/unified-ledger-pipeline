@@ -259,7 +259,11 @@ Env vars (`.env.example` shows the format):
   payments are found by a bounded search (`SIMPLIFY_BUDGET`, sized by measurement; a bigger
   one made `/trip_bals` take seconds). Each visible shortcut gets a 💡 line, on the same screen
   as its payment. Never net two
-  families' debts to different people any other way. Each person's total never changes. A payback pays down one
+  families' debts to different people any other way. Each person's total never changes.
+  Bills and paybacks replay in date order (`_replay_order`,
+  [ADR-0063](docs/decisions/0063-paybacks-replay-in-date-order.md)): a payback clears only
+  bills dated on or before it, and one with bill rows replays no earlier than the bills it
+  names. Never add every bill before the paybacks again. A payback pays down one
   line, the beneficiary's own debt first; excess is owed back to whoever handed over the money.
   When someone outside the owing family pays, the beneficiary is its lowest-id member, on a
   shortened line too (Confirm gives `payment_rows` the `for_id`, never the giver).
