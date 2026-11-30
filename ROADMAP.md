@@ -19,16 +19,16 @@ engine) is open, but its group-trip work goes first. There's a real group trip w
 kept out of this public repo, so on 2026-11-14 trips, splitting and settling up were pulled
 forward from Phase 3. The scope is under "Group-trip splitting" in Phase 1 below.
 
-**Deploy freeze.** A merge to `main` deploys the bot straight away, and a broken bot mid-trip
-means nothing gets logged. So nothing merges in the last two days before the trip. Anything new
-is tried on a Neon branch with a fictional trip-sized directory first.
+**During the trip (26 Nov–8 Dec).** A merge to `main` deploys the bot straight away, and a
+broken bot mid-trip means nothing gets logged. So only fixes for real problems found on the trip
+merge, each tried on a Neon branch first.
 
-**Next up, before the freeze:**
+**Before the trip** (kept for the record):
 
-1. Time the bot's screens on a phone, on the deployed bot and the test bot, the day before the
-   freeze ([#137](https://github.com/sujayjangam/unified-ledger-pipeline/issues/137)). The
-   production logs already show two slow steps: about 20–26 s for the first message after the
-   bot sits idle, and 6–7 s for a typed settle card, which is all database round trips
+1. Time the bot's screens on a phone
+   ([#137](https://github.com/sujayjangam/unified-ledger-pipeline/issues/137)): moved to after
+   the trip. The production logs had shown two slow steps: about 20–26 s for the first message
+   after the bot sits idle, and 6–7 s for a typed settle card, which is all database round trips
    ([#173](https://github.com/sujayjangam/unified-ledger-pipeline/issues/173)).
 2. *(Done 2026-11-23.)* Fewer round trips per screen
    ([#174](https://github.com/sujayjangam/unified-ledger-pipeline/issues/174)).
@@ -48,7 +48,7 @@ is tried on a Neon branch with a fictional trip-sized directory first.
 
 7. *(Done 2026-11-23.)* The trip sheet shows shares that cancel each other as cleared, with the agreed Summary wording
    (#182), plus debts inside a family on the main `/trip_bals` screen (#183).
-8. *(Done 2026-11-26, on a branch.)* A top-up or transfer counts only when the message says
+8. *(Done 2026-11-27, PR #185.)* A top-up or transfer counts only when the message says
    so, so a money-changer entry gets its split, payer and card buttons
    ([ADR-0062](docs/decisions/0062-top-up-read-from-message-text.md)).
 
@@ -57,6 +57,8 @@ message itself for costs logged before it starts.
 
 **After the trip:**
 
+- Time the bot's screens on a phone, on the deployed bot and the test bot
+  ([#137](https://github.com/sujayjangam/unified-ledger-pipeline/issues/137)).
 - The button menu ([#163](https://github.com/sujayjangam/unified-ledger-pipeline/issues/163))
   hides while a reply prompt is open (Set amounts, payback amounts, Settle), and `/start`
   brings it back. Telegram keeps one keyboard per chat and opens any menu the bot sends, so
