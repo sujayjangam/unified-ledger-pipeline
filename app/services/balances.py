@@ -335,8 +335,58 @@ def open_bill_shares(entries, families: dict, settlements=()) -> dict:
     return {key: cents for key, cents in shares.items() if cents > 0}
 
 
+# Sorts after every real ISO day: a payback with no date replays after all the bills.
+_AFTER_ALL_BILLS = "9999-12-31"
+
+
+def _day(value) -> str:
+    """Compare business dates as YYYY-MM-DD text: bills store ISO text, paybacks a DATE.
+
+    A missing date gives "", so an undated bill replays before every payback, the same
+    order as before date-ordered replay (#186).
+    """
+    return str(value)[:10] if value else ""
+
+
+def _replay_order(entries, settlements):
+    """Interleave bills and paybacks so a payback only meets bills dated on or before it.
+
+    A rowless payback replays at its own date. A payback with bill rows already says which
+    bills it pays, so it replays no earlier than the latest bill it names: a card dated
+    25 Nov that named a bill dated 5 Dec still finds that bill (#186). Bills come first on
+    the same day. Both sorts are stable, so bills keep the query's oldest-first order and
+    the oldest-bill-first allocation in _fold_debts is unchanged.
+    Returns [(settlement index or None for a bill, item)].
+    """
+    bill_day = {entry.get("transaction_id"): _day(entry.get("date")) for entry in entries}
+    bills = sorted(entries, key=lambda entry: _day(entry.get("date")))
+
+    def payback_day(settlement):
+        own = _day(settlement.get("date")) or _AFTER_ALL_BILLS
+        # A deleted bill isn't in the read, so it has no date to wait for.
+        named = [bill_day[row["transaction_id"]] for row in settlement.get("bills") or ()
+                 if row["transaction_id"] in bill_day]
+        return max([own, *named])
+
+    paybacks = sorted(enumerate(settlements), key=lambda pair: payback_day(pair[1]))
+    events, next_bill = [], 0
+    for index, settlement in paybacks:
+        day = payback_day(settlement)
+        while next_bill < len(bills) and _day(bills[next_bill].get("date")) <= day:
+            events.append((None, bills[next_bill]))
+            next_bill += 1
+        events.append((index, settlement))
+    events.extend((None, bill) for bill in bills[next_bill:])
+    return events
+
+
 def _fold_debts(entries, families: dict, settlements, history=None):
     """Replay debts and gross shares; accept balanced offsets together or drop them all.
+
+    Bills and paybacks replay in date order (_replay_order, #186): a payback only ever
+    clears debts from bills dated on or before it. Before, every bill was added first, so
+    a rowless payback was spread over debts that included bills logged after it: a later
+    bill took some of its money and an older bill it had paid reopened.
 
     When supplied, history receives (bill-row amounts, person amounts) for each
     settlement, in input order. Bill-row amounts are for showing which shares are marked
@@ -347,31 +397,37 @@ def _fold_debts(entries, families: dict, settlements, history=None):
     paybacks report the
     net amounts returned by _pay_back. The ordinary three-value return is unchanged.
     """
+    # Callers may pass iterators; both lists are walked more than once below.
+    entries, settlements = list(entries), list(settlements)
     # {currency: {(debtor id, creditor id): cents}}. Between any two people at most one
     # direction is ever stored, because _owe nets each new debt against the opposite one.
     debts: dict = {}
     no_payer = []
     payer_of, currency_of, shares = {}, {}, {}
-    for entry in entries:
-        if not entry.get("splits"):
+    replayed = {}  # settlement index -> its history item, put back in input order at the end
+    for index, item in _replay_order(entries, settlements):
+        if index is None:
+            entry = item
+            if not entry.get("splits"):
+                continue
+            payer = entry.get("paid_by")
+            if payer is None:
+                no_payer.append(entry)
+                continue
+            owed = debts.setdefault(entry["currency"], {})
+            transaction_id = entry.get('transaction_id')
+            if transaction_id is not None:
+                payer_of[transaction_id] = payer
+                currency_of[transaction_id] = entry['currency']
+            for sharer, cents in entry["splits"].items():
+                # Your own share of a bill you paid is nothing owed. Every other share is
+                # owed to the payer, whatever family the sharer is in.
+                if sharer != payer:
+                    _owe(owed, sharer, payer, cents)
+                    if transaction_id is not None:
+                        shares[(transaction_id, sharer)] = cents
             continue
-        payer = entry.get("paid_by")
-        if payer is None:
-            no_payer.append(entry)
-            continue
-        owed = debts.setdefault(entry["currency"], {})
-        transaction_id = entry.get('transaction_id')
-        if transaction_id is not None:
-            payer_of[transaction_id] = payer
-            currency_of[transaction_id] = entry['currency']
-        for sharer, cents in entry["splits"].items():
-            # Your own share of a bill you paid is nothing owed. Every other share is owed
-            # to the payer, whatever family the sharer is in.
-            if sharer != payer:
-                _owe(owed, sharer, payer, cents)
-                if transaction_id is not None:
-                    shares[(transaction_id, sharer)] = cents
-    for settlement in settlements:
+        settlement = item
         # Observe the existing reductions without feeding display data into the maths.
         row_cleared, old_cleared = {}, {}
         owed = debts.setdefault(settlement["currency"], {})
@@ -402,6 +458,8 @@ def _fold_debts(entries, families: dict, settlements, history=None):
             # rest is owed back to the giver, not given to the sharer.
             old_cleared = _pay_back(owed, settlement, families, allocations)
         else:
+            # Only bills replayed so far are in `owed` and `shares`, so this money can
+            # never land on a bill dated after the payback.
             cleared = _pay_back(owed, settlement, families)
             old_cleared = cleared
             for debtor, cents in cleared.items():
@@ -414,11 +472,12 @@ def _fold_debts(entries, families: dict, settlements, history=None):
                         cents -= used
                         if not cents:
                             break
-        if history is not None:
-            # Validation partitions rows but retains their objects. Map back to original
-            # row order, including zero for every ineligible or rejected offset row.
-            history.append((tuple(row_cleared.get(id(row), 0)
-                                  for row in settlement.get('bills', ())), old_cleared))
+        # Validation partitions rows but retains their objects. Map back to original
+        # row order, including zero for every ineligible or rejected offset row.
+        replayed[index] = (tuple(row_cleared.get(id(row), 0)
+                                 for row in settlement.get('bills', ())), old_cleared)
+    if history is not None:
+        history.extend(replayed[index] for index in range(len(settlements)))
     return debts, no_payer, shares
 
 
