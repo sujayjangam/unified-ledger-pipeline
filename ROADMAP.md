@@ -80,15 +80,21 @@ message itself for costs logged before it starts.
 
 **Recently shipped**, newest first. Each PR and ADR has the full story.
 
+- **2026-12-01: every "Mark paid" saves its bill rows**
+  ([#188](https://github.com/sujayjangam/unified-ledger-pipeline/issues/188),
+  [ADR-0064](docs/decisions/0064-every-payback-saves-its-bill-rows.md)). A payback on a normal
+  line was saved with no bill rows, so which bills it paid was worked out again on every read.
+  Now every line saves its rows on Confirm, an "All in SGD" one too. A full payment on a line
+  that 💡 netting had changed also clears it in full now; before, it could leave a remainder.
+  Still to do: `scripts/backfill_payback_rows.py` gives the old rowless paybacks their rows.
+  Its dry run on production found 15 rows for 6 paybacks, with every screen identical; the
+  write waits for the owner's yes.
+
 - **2026-12-01: a payback clears only bills dated on or before it**
   ([#186](https://github.com/sujayjangam/unified-ledger-pipeline/issues/186),
   [ADR-0063](docs/decisions/0063-paybacks-replay-in-date-order.md)). A payback saved with no
   bill rows was spread over today's bills on every read, so a bill logged after it could show
-  as paid and a bill it paid reopened. Bills and paybacks now replay in date order. Next
-  ([#188](https://github.com/sujayjangam/unified-ledger-pipeline/issues/188),
-  [ADR-0064](docs/decisions/0064-every-payback-saves-its-bill-rows.md)): every "Mark paid"
-  saves its bill rows, and `scripts/backfill_payback_rows.py` gives the old paybacks theirs
-  on production after a dry run there and the owner's yes.
+  as paid and a bill it paid reopened. Bills and paybacks now replay in date order.
 
 - **2026-11-22: "All in SGD" on `/trip_bals`**
   ([#171](https://github.com/sujayjangam/unified-ledger-pipeline/issues/171), amendments to
