@@ -71,6 +71,7 @@ supersedes the old one rather than editing history.
 | [0061](0061-cloud-run-next-to-the-database.md) | The bot runs on Cloud Run in us-east4, next to the database | Accepted | 2026-11-22 |
 | [0062](0062-top-up-read-from-message-text.md) | A top-up or transfer counts only when the message says so | Accepted | 2026-11-26 |
 | [0063](0063-paybacks-replay-in-date-order.md) | A payback clears only bills dated on or before it | Accepted | 2026-12-01 |
+| [0064](0064-every-payback-saves-its-bill-rows.md) | Every "Mark paid" saves its bill rows, and old paybacks get theirs by script | Accepted | 2026-12-01 |
 
 ## Writing a new one
 

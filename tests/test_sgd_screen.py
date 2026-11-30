@@ -342,6 +342,18 @@ async def test_card_keeps_shortcut_rows_for_confirm(sgd, directory, monkeypatch)
         dict(transaction_id='new', for_id=2, payer_id=3, cents=20000)]
 
 
+async def test_normal_lines_save_their_bill_rows(sgd, directory):
+    """#188: with the real line_parts, every part of a direct line saves its own bill rows,
+    so no "All in SGD" payback is worked out again from the bills on a later read."""
+    _, card = await open_card(directory)
+    bot._save_sgd_parts(card)
+    saved = {c.kwargs['clears_currency']: c.kwargs.get('bills') for c in bot.add_settlement.call_args_list}
+    assert saved == {
+        'SGD': [dict(transaction_id='a', for_id=1, payer_id=3, cents=1000)],
+        'IDR': [dict(transaction_id='b', for_id=1, payer_id=3, cents=20000)],
+        'USD': [dict(transaction_id='c', for_id=3, payer_id=1, cents=20)]}
+
+
 async def test_lookup_failure_leaves_missing_rate(sgd, directory):
     del sgd[1]['IDR']
     update, query = tap('bals:sgd:7')

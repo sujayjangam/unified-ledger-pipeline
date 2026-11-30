@@ -84,8 +84,11 @@ message itself for costs logged before it starts.
   ([#186](https://github.com/sujayjangam/unified-ledger-pipeline/issues/186),
   [ADR-0063](docs/decisions/0063-paybacks-replay-in-date-order.md)). A payback saved with no
   bill rows was spread over today's bills on every read, so a bill logged after it could show
-  as paid and a bill it paid reopened. Bills and paybacks now replay in date order. Next:
-  every "Mark paid" saves its bill rows, and the old paybacks without rows get them by script.
+  as paid and a bill it paid reopened. Bills and paybacks now replay in date order. Next
+  ([#188](https://github.com/sujayjangam/unified-ledger-pipeline/issues/188),
+  [ADR-0064](docs/decisions/0064-every-payback-saves-its-bill-rows.md)): every "Mark paid"
+  saves its bill rows, and `scripts/backfill_payback_rows.py` gives the old paybacks theirs
+  on production after a dry run there and the owner's yes.
 
 - **2026-11-22: "All in SGD" on `/trip_bals`**
   ([#171](https://github.com/sujayjangam/unified-ledger-pipeline/issues/171), amendments to

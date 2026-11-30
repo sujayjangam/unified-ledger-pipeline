@@ -242,14 +242,24 @@ class LinePart:
 
 
 def line_parts(entries, families, settlements, currency, owing_unit, creditor):
-    """Describe a shortened line's bills, or None when ordinary payback rules apply."""
+    """Describe the bills behind one /trip_bals line, or None to save the payback rowless.
+
+    Every line gets its bills, a normal one too (#188, ADR-0064): a direct piece is one hop,
+    the member's open shares of the receiver's bills, oldest first. Saving those rows means
+    a payback's bills are decided once, on Confirm, instead of being worked out again from
+    the current bills on every read. payment_rows takes the members in _pay_back's order
+    (beneficiary first, then largest), so the rows clear what a rowless payback would have,
+    except where simplifying moved part of a member's debt: the rows clear the line as
+    shown, in full, where rowless would follow the raw debts and leave a remainder on it.
+    None only when there is no line, or a hop has no bill behind it.
+    """
     entries = tuple(entries)
     debts, _, shares = _fold_debts(entries, families, settlements)
     pieces = _debt_pieces(debts.get(currency, {}), families)
     selected = [piece for (u, c), edge_parts in pieces.items()
                 if c == creditor and debtor_unit(u, c, families) == owing_unit
                 for piece in edge_parts]
-    if not any(len(path) > 2 for path, _ in selected):
+    if not selected:
         return None
     parts = []
     for path, cents in selected:
@@ -380,7 +390,7 @@ def _replay_order(entries, settlements):
     return events
 
 
-def _fold_debts(entries, families: dict, settlements, history=None):
+def _fold_debts(entries, families: dict, settlements, history=None, share_log=None):
     """Replay debts and gross shares; accept balanced offsets together or drop them all.
 
     Bills and paybacks replay in date order (_replay_order, #186): a payback only ever
@@ -396,6 +406,11 @@ def _fold_debts(entries, families: dict, settlements, history=None):
     (offset rows are not in them either; they change debts to a middle person). Rowless
     paybacks report the
     net amounts returned by _pay_back. The ordinary three-value return is unchanged.
+
+    When supplied, share_log receives, for each settlement in input order, the cents a
+    rowless payback took off each (transaction_id, person) share, or None for a payback
+    with bill rows. Only the backfill script reads it (#188): those are the rows that pin
+    an old payback to the bills it paid on its own date.
     """
     # Callers may pass iterators; both lists are walked more than once below.
     entries, settlements = list(entries), list(settlements)
@@ -405,6 +420,7 @@ def _fold_debts(entries, families: dict, settlements, history=None):
     no_payer = []
     payer_of, currency_of, shares = {}, {}, {}
     replayed = {}  # settlement index -> its history item, put back in input order at the end
+    taken = {}  # settlement index -> {share key: cents} for a rowless payback
     for index, item in _replay_order(entries, settlements):
         if index is None:
             entry = item
@@ -462,6 +478,7 @@ def _fold_debts(entries, families: dict, settlements, history=None):
             # never land on a bill dated after the payback.
             cleared = _pay_back(owed, settlement, families)
             old_cleared = cleared
+            took = taken[index] = {}
             for debtor, cents in cleared.items():
                 for key in shares:
                     transaction_id, sharer = key
@@ -469,6 +486,8 @@ def _fold_debts(entries, families: dict, settlements, history=None):
                             and currency_of[transaction_id] == settlement['currency']):
                         used = min(cents, shares[key])
                         shares[key] -= used
+                        if used:
+                            took[key] = took.get(key, 0) + used
                         cents -= used
                         if not cents:
                             break
@@ -478,6 +497,8 @@ def _fold_debts(entries, families: dict, settlements, history=None):
                                  for row in settlement.get('bills', ())), old_cleared)
     if history is not None:
         history.extend(replayed[index] for index in range(len(settlements)))
+    if share_log is not None:
+        share_log.extend(taken.get(index) for index in range(len(settlements)))
     return debts, no_payer, shares
 
 

@@ -815,9 +815,13 @@ def test_tans_pay_shortcut_with_offsets(giver):
     assert sum(r['cents'] for r in own if r['payer_id'] == 1) == 1000
 
 
-def test_line_parts_falls_back_for_normal_line_and_unbacked_hop():
+def test_line_parts_gives_a_normal_line_its_bills_and_falls_back_for_unbacked_hop():
+    # A normal line is one hop: Erin's open share of Alice's dinner (ADR-0064).
     assert balances.line_parts([bill('dinner', 1, {5: 100})], {}, [],
-                               'SGD', ('person', 5), 1) is None
+                               'SGD', ('person', 5), 1) == (
+        balances.LinePart(5, 100, ((('dinner', 5, 1, 100),),)),)
+    assert balances.line_parts([bill('dinner', 1, {5: 100})], {}, [],
+                               'SGD', ('person', 4), 1) is None
     # Bob's overpayment to Erin creates Erin -> Bob with no bill behind it.
     entries = [bill('dinner', 1, {2: 40, 5: 60})]
     paid = [dict(from_id=2, to_id=5, cents=40, currency='SGD')]
@@ -982,3 +986,43 @@ def test_behalf_replay_offsets_and_currency():
     assert balances.behalf_totals(entries, families, [settlement], 'SGD') == ({}, {(4, 3): 100})
     assert balances.behalf_totals(entries, families, [settlement, settlement], 'SGD') == ({}, {(4, 3): 100})
     assert balances.behalf_totals(entries, families, [settlement], 'AUD') == ({}, {})
+
+
+# --- Every "Mark paid" saves its bill rows, and they clear what a rowless payback did (ADR-0064). ---
+
+# The Lees (Carol 3, Dave 4) owe Alice (1) for two dinners; Alice owes Carol 15 for a taxi, so
+# Carol's line is smaller than her gross shares. Erin (5) is outside the family.
+ROWS_ENTRIES = [bill('dinner1', 1, {3: 40, 4: 70}), bill('taxi', 3, {1: 15}),
+                bill('dinner2', 1, {3: 30, 4: 20})]
+
+
+@pytest.mark.parametrize('giver,for_id', [(3, None), (4, None), (5, 3)])
+@pytest.mark.parametrize('cents', [10, 60, 145, 200])
+def test_rows_from_a_normal_line_match_the_rowless_payback(giver, for_id, cents):
+    """Full (145), part and over payments, by each member and from outside the family:
+    saving the rows changes no balance, no payment and no open share."""
+    families = {3: 'Lee', 4: 'Lee'}
+    parts = balances.line_parts(ROWS_ENTRIES, families, [], 'SGD', ('family', 'Lee'), 1)
+    assert sum(part.cents for part in parts) == 145
+    rowless = dict(from_id=giver, to_id=1, for_id=for_id, cents=cents, currency='SGD')
+    rows = dict(rowless, bills=balances.payment_rows(parts, for_id or giver, cents))
+    for check in (unit_balances, trip_payments, open_bill_shares):
+        assert check(ROWS_ENTRIES, families, [rows]) == check(ROWS_ENTRIES, families, [rowless])
+    # The paybacks screen reads the person amounts; only its bill amounts are new.
+    with_rows, without = [], []
+    balances._fold_debts(ROWS_ENTRIES, families, [rows], with_rows)
+    balances._fold_debts(ROWS_ENTRIES, families, [rowless], without)
+    assert with_rows[0][1] == without[0][1]
+
+
+def test_rows_stay_on_their_bills_when_a_later_bill_comes():
+    """Once saved, a payback's rows never move: a newer bill stays open whatever is read."""
+    families = {3: 'Lee', 4: 'Lee'}
+    parts = balances.line_parts(ROWS_ENTRIES, families, [], 'SGD', ('family', 'Lee'), 1)
+    paid = [dict(from_id=3, to_id=1, cents=145, currency='SGD',
+                 bills=balances.payment_rows(parts, 3, 145))]
+    later = ROWS_ENTRIES + [bill('tickets', 1, {3: 5, 4: 5})]
+    # Carol's line was net of Alice's taxi, so 15 of her gross dinner share stays open
+    # against it (the sheet shows that pair as an offset); the tickets stay open.
+    assert open_bill_shares(later, families, paid) == {
+        ('taxi', 1): 15, ('dinner2', 3): 15, ('tickets', 3): 5, ('tickets', 4): 5}
