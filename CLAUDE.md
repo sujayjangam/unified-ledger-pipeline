@@ -143,6 +143,9 @@ Env vars (`.env.example` shows the format):
   household payer (else the sender), and the tapped card becomes `base_account_id`, so a later
   payer tap starts from it. The menu (`_card_accounts`) is the open accounts in the snapshot,
   never "Paid by someone else", and a tap is checked against that same list.
+- The "Change date" button follows the Change card rules: lock, answer once and last, no
+  directory load, redraw a copy before updating pending state. Typed dates use `parse_typed_date`
+  (no model) and their own `date_prompts` / `date_prompt_of_card` maps; trip tags stay untouched.
 - A split is read by the model and worked out by Python
   ([ADR-0039](docs/decisions/0039-splits-read-by-the-model-worked-out-by-python.md)). The model
   returns only a `split_reference` (who and how many), never a share. `resolve_split` matches

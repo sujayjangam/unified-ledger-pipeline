@@ -7,6 +7,7 @@ with a fixed "today".
 """
 
 import re
+import calendar
 from datetime import date, timedelta
 
 from app.services.utils import get_week_start
@@ -134,6 +135,47 @@ def _resolve_calendar(ref, today: date) -> date:
 
     # date() raises ValueError for a day that doesn't exist: 31 April, or 29 Feb 2026.
     return date(year, month, day)
+
+
+def parse_typed_date(text: str, today: date) -> date:
+    """Read a date-only reply without inference; omitted years use the calendar rule.
+
+    Explicit years, including future or old dates, are kept for the card to warn about.
+    Two-digit years mean 2000–2099, independent of the machine's date parsing settings.
+    """
+    text = re.sub(r"^[\W_]+|[\W_]+$", "", text.strip().lower())
+    weekdays = '|'.join(day.lower() for name in WEEKDAYS for day in (name, name[:3]))
+    text = re.sub(rf"^(?:{weekdays})\b[\s,.:;-]*", "", text)
+    if text == 'today':
+        return today
+    if text == 'yesterday':
+        return today - timedelta(days=1)
+    year = None
+    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    numeric = re.fullmatch(r"(\d{1,2})([/.-])(\d{1,2})(?:\2(\d{2}|\d{4}))?", text)
+    named = re.fullmatch(
+        r"(?:(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)|"
+        r"([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?)(?:\s+(\d{2}|\d{4}))?", text)
+    if iso:
+        year, month, day = iso.groups()
+    elif numeric:
+        day, _, month, year = numeric.groups()
+    elif named:
+        day_first, month_last, month_first, day_last, year = named.groups()
+        months = {name.lower(): i for names in (calendar.month_name, calendar.month_abbr)
+                  for i, name in enumerate(names) if i}
+        month = months.get(month_last or month_first)
+        day = day_first or day_last
+        if month is None:
+            raise ValueError("Couldn't read a date. Try 28 Nov or 28/11.")
+    else:
+        raise ValueError("Couldn't read a date. Try 28 Nov or 28/11.")
+    if year is not None:
+        year = int(year) + (2000 if len(str(year)) == 2 else 0)
+    try:
+        return _resolve_calendar({'day': int(day), 'month': int(month), 'year': year}, today)
+    except ValueError:
+        raise ValueError("That date doesn't exist.") from None
 
 
 # How far back a date can be before the card questions it: the span of a monthly statement

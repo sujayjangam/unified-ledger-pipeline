@@ -50,6 +50,7 @@ TOPICS = {
     "dates": ("📅 Dates", (
         "No date means today.\n\n"
         "• Coffee 5 last tues\n"
-        "• Taxi 18 on 12 Sep"
+        "• Taxi 18 on 12 Sep\n\n"
+        "Wrong? Tap \"Change date\" on the card."
     )),
 }

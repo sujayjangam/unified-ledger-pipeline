@@ -142,6 +142,9 @@ the options turned down, and what it cost. The ones that shaped the system most:
 - A "Change card" button lists the open accounts to tap. An owned card makes its owner the
   payer; Cash or the wallet keeps the payer, or the sender if the payer is outside the
   household ([ADR-0057](docs/decisions/0057-change-card-button.md)).
+- A "Change date" button offers today and the four days before it, or "Type a date" for any
+  other day ("28 Nov", "28/11" or "2026-11-28", read without the model). Only the card
+  changes; Confirm saves it.
 
 **Splits**
 

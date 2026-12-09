@@ -14,10 +14,43 @@ from app.services.dates import (
     apply_date_resolution,
     date_warning,
     mentions_last_week,
+    parse_typed_date,
     resolve_date_reference,
 )
 from app.services.extraction import DateReference
 from app.services.utils import SG_TZ
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('today', '2026-12-01'), (' YESTERDAY! ', '2026-11-30'),
+    ('2026-11-28', '2026-11-28'), ('28/11', '2026-11-28'),
+    ('28/11/26', '2026-11-28'), ('28/11/2026', '2026-11-28'),
+    ('28-11-26', '2026-11-28'), ('28.11.2026', '2026-11-28'),
+    ('28 Nov', '2026-11-28'), ('28th November', '2026-11-28'),
+    ('Nov 28', '2026-11-28'), ('November 28th', '2026-11-28'),
+    ('28 Nov 26', '2026-11-28'), ('November 28th 2027', '2027-11-28'),
+    ('Fri 28 Nov', '2026-11-28'), ('Friday, 28 NOVEMBER 2026.', '2026-11-28'),
+    (' (28 Nov) ', '2026-11-28'), ('25 Dec', '2025-12-25'),
+    ('29 Feb 2024', '2024-02-29'), ('1/1/00', '2000-01-01'),
+    ('0026-11-28', '0026-11-28'), ('28 Nov 99', '2099-11-28'),
+])
+def test_typed_date_formats(text, expected):
+    """A date-only reply keeps explicit years and resolves missing ones backwards."""
+    assert parse_typed_date(text, date(2026, 12, 1)).isoformat() == expected
+
+
+@pytest.mark.parametrize('text,error', [
+    ('29 Feb', "That date doesn't exist."), ('29/2/26', "That date doesn't exist."),
+    ('2026-02-29', "That date doesn't exist."), ('31 April', "That date doesn't exist."),
+    ('0/11', "That date doesn't exist."), ('28/13', "That date doesn't exist."),
+    ('garbage', "Couldn't read a date. Try 28 Nov or 28/11."),
+    ('28 Nope', "Couldn't read a date. Try 28 Nov or 28/11."),
+    ('', "Couldn't read a date. Try 28 Nov or 28/11."),
+])
+def test_typed_date_errors(text, error):
+    with pytest.raises(ValueError) as raised:
+        parse_typed_date(text, date(2026, 12, 1))
+    assert str(raised.value) == error
 
 # fixed "today" for testing, so that the expected answers will always be the same
 # regardless of which day the suite runs. 2026-09-23 is a Wednesday.

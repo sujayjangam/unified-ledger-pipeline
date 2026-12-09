@@ -662,7 +662,8 @@ deleted from `/recent` (#115, a soft delete,
 extraction has to be deleted and logged again. The mismatches the matcher flags are the rows that
 need correcting. First step: the Confirm / Edit / Cancel card
 ([#66](https://github.com/sujayjangam/unified-ledger-pipeline/issues/66), `context.user_data` only,
-no DB write), whose field picker the saved-row edit reuses. Add routing coverage for the new
+no DB write), whose field picker the saved-row edit reuses. Its first slice, the date button
+(#192), has shipped. Add routing coverage for the new
 callback handlers with it *(from Phase 0)*.
 - [ ] Receipt image capture (Telegram photo message) as a second ingestion path alongside voice
 notes — store the image (GCS) and link it to the transaction row; reuses the rule-based +
