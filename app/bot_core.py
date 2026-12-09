@@ -27,7 +27,7 @@ from app.services.ledger_queries import (
     get_period_summary, get_category_summary, find_recent_duplicate,
     get_trip_split_entries, get_trip_settlements,
 )
-from app.services.dates import apply_date_resolution
+from app.services.dates import apply_date_resolution, date_warning, parse_typed_date
 from app.database import get_connection, get_read_connection
 from app.services.participants import (
     CLOSED_CARD_WARNING, NO_WALLET_MESSAGE, Directory, WalletNotSetUp, load_directory, resolve_payment,
@@ -1508,7 +1508,7 @@ def _is_flagged(transaction: dict) -> bool:
 
 def _keyboard_for(transaction: dict) -> InlineKeyboardMarkup:
     """The buttons a pending card carries: the warning pair if it was flagged, else Confirm/Cancel,
-    and under them the trip toggle when a trip was on as the entry was logged."""
+    then the available trip/payment/split controls, with Change date always last."""
     main = _duplicate_keyboard() if _is_flagged(transaction) else _confirm_keyboard()
     rows = [*main.inline_keyboard]
     offer = transaction.get('trip_offer')
@@ -1531,7 +1531,24 @@ def _keyboard_for(transaction: dict) -> InlineKeyboardMarkup:
         # card stashed before this button shipped.
         rows.append([InlineKeyboardButton("👤 Change who paid", callback_data="payer:menu"),
                      InlineKeyboardButton("💳 Change card", callback_data="card:menu")])
+    rows.append([InlineKeyboardButton("📅 Change date", callback_data="date:menu")])
     return InlineKeyboardMarkup(rows)
+
+
+def _date_keyboard(pending, today) -> InlineKeyboardMarkup:
+    """Offer five recent dates, marking the date already shown on the card."""
+    buttons = []
+    for days_back in range(5):
+        picked = today - datetime.timedelta(days=days_back)
+        prefix = ('Today', 'Yesterday')[days_back] if days_back < 2 else picked.strftime('%a')
+        label = f"{prefix} {picked.day} {picked:%b}"
+        if picked.isoformat() == pending.get('date'):
+            label = '✓ ' + label
+        buttons.append(InlineKeyboardButton(label, callback_data=f'date:set:{picked.isoformat()}'))
+    return InlineKeyboardMarkup([buttons[:2], buttons[2:], [
+        InlineKeyboardButton('✏️ Type a date', callback_data='date:type'),
+        InlineKeyboardButton('⬅ Back', callback_data='date:back'),
+    ]])
 
 
 def _people_keyboard(people, pick_prefix: str, back_data: str, marked_ids=(), per_row: int = 2) -> InlineKeyboardMarkup:
@@ -3111,6 +3128,82 @@ async def _split_amounts_reply(update, context, directory) -> bool:
     return True
 
 
+DATE_PROMPT_LINE = '📅 Type the date for this entry'
+
+
+def _date_prompt(error=None):
+    """Keep a fixed first line so forgotten replies cannot reach extraction."""
+    text = DATE_PROMPT_LINE + '\ne.g. 28 Nov, 28/11 or 2026-11-28'
+    return text + (f'\n⚠️ {error}' if error else '')
+
+
+async def _clear_date_prompt(context, chat_id, card_id, replied_id=None):
+    """Forget date prompts independently of the split prompt on the same card."""
+    prompt_id = context.user_data.get('date_prompt_of_card', {}).pop(card_id, None)
+    for previous in dict.fromkeys((prompt_id, replied_id)):
+        if previous is not None:
+            context.user_data.get('date_prompts', {}).pop(previous, None)
+            await _delete_quietly(context.bot, chat_id, previous)
+
+
+async def _replace_date_prompt(context, chat_id, card_id, old_id, prompt_id):
+    """Publish links only after sending, keeping at most one date prompt per card."""
+    await _clear_date_prompt(context, chat_id, card_id, old_id)
+    _bounded_put(context.user_data.setdefault('date_prompts', {}), prompt_id, card_id)
+    _bounded_put(context.user_data.setdefault('date_prompt_of_card', {}), card_id, prompt_id)
+
+
+async def _date_reply(update, context) -> bool:
+    """Consume date replies under the card lock, before any model extraction."""
+    message = update.message
+    replied = message.reply_to_message
+    card_id = context.user_data.get('date_prompts', {}).get(replied.message_id) if replied else None
+    if card_id is None:
+        if (replied and replied.from_user and replied.from_user.id == context.bot.id
+                and (replied.text or '').startswith(DATE_PROMPT_LINE + '\n')):
+            await message.reply_text('⚠️ This prompt has expired. Send the entry again.')
+            await _delete_quietly(context.bot, message.chat_id, message.message_id)
+            await _delete_quietly(context.bot, message.chat_id, replied.message_id)
+            return True
+        return False
+    async with _card_lock(context, card_id), _reply_deleted_last(context, message):
+        pending = context.user_data.get('pending_cards', {}).get(card_id)
+        if _card_outcome(context, card_id) or pending is None:
+            await message.reply_text("⚠️ This entry can't be changed now.")
+            await _clear_date_prompt(context, message.chat_id, card_id, replied.message_id)
+            return True
+        error = None
+        today = get_sgt_now().date()
+        try:
+            picked = parse_typed_date(message.text, today)
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            changed = dict(pending, date=picked.isoformat(), date_warning=date_warning(picked, today))
+            try:
+                await _send_html(context.bot.edit_message_text, chat_id=message.chat_id, message_id=card_id, text=_pending_card_text(changed), reply_markup=_keyboard_for(changed))
+            except Exception as exc:
+                print(f'❌ Date redraw failed: {exc}')
+                error = "Couldn't change the date, try again."
+            else:
+                # A removed or replaced entry must never be resurrected after an awaited edit.
+                if context.user_data.get('pending_cards', {}).get(card_id) is not pending:
+                    await message.reply_text("⚠️ This entry can't be changed now.")
+                else:
+                    pending.update(changed)
+                await _clear_date_prompt(context, message.chat_id, card_id, replied.message_id)
+                return True
+        try:
+            prompt = await message.reply_text(_date_prompt(error), reply_markup=ForceReply(
+                selective=True, input_field_placeholder='28 Nov'))
+        except Exception as exc:
+            print(f'❌ Date prompt failed: {exc}')
+        else:
+            await _replace_date_prompt(context, message.chat_id, card_id,
+                                       replied.message_id, prompt.message_id)
+    return True
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Passes a plain text message through the same pipeline a voice note uses."""
     # A tap on the button menu arrives as its label (#163). It runs the command and stops: no
@@ -3153,6 +3246,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _settlement_reply(update, context):
         return
     if await _split_amounts_reply(update, context, directory):
+        return
+    if await _date_reply(update, context):
         return
 
     status_msg = await update.message.reply_text("🧠 Extracting data...")
@@ -3334,6 +3429,78 @@ async def _account_tap(query, context: ContextTypes.DEFAULT_TYPE, message_id: in
         return
     pending.update(changed)
     await query.answer(f"💳 {account.name}")
+
+
+async def handle_date_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Edit only the pending date, under the same lock as Confirm and Cancel."""
+    query = update.callback_query
+    message_id = query.message.message_id
+    async with _card_lock(context, message_id):
+        await _date_tap(query, context, message_id)
+
+
+async def _date_tap(query, context, message_id):
+    """Use the card snapshot only; answer once and last, after the redraw succeeds."""
+    outcome = _card_outcome(context, message_id)
+    if outcome == 'saved':
+        await query.answer('✅ Already saved to the ledger.')
+        return
+    if outcome == 'cancelled':
+        await query.answer('❌ This entry was cancelled.')
+        return
+    pending = context.user_data.get('pending_cards', {}).get(message_id)
+    if pending is None:
+        await query.answer("⚠️ This entry can't be changed now.")
+        return
+    today = get_sgt_now().date()
+    if query.data in ('date:menu', 'date:back'):
+        keyboard = _date_keyboard(pending, today) if query.data == 'date:menu' else _keyboard_for(pending)
+        try:
+            await query.edit_message_reply_markup(reply_markup=keyboard)
+        except Exception as exc:
+            print(f'❌ Date menu redraw failed: {exc}')
+            await query.answer("⚠️ Couldn't update the buttons, try again.")
+            return
+        await query.answer()
+        return
+    if query.data == 'date:type':
+        try:
+            prompt = await context.bot.send_message(chat_id=query.message.chat_id,
+                text=_date_prompt(), reply_markup=ForceReply(selective=True, input_field_placeholder='28 Nov'))
+        except Exception as exc:
+            print(f'❌ Date prompt failed: {exc}')
+            await query.answer("⚠️ Couldn't open the date prompt, try again.")
+            return
+        # Keep the menu open; split tick refreshes must never touch these separate links.
+        await _replace_date_prompt(context, query.message.chat_id, message_id, None, prompt.message_id)
+        await query.answer()
+        return
+    picked = None
+    if re.fullmatch(r'date:set:\d{4}-\d{2}-\d{2}', query.data):
+        try:
+            picked = datetime.date.fromisoformat(query.data.removeprefix('date:set:'))
+        except ValueError:
+            pass
+    # Accept a few extra days so a menu left open across midnight still works.
+    if picked is None or not 0 <= (today - picked).days <= 7:
+        await query.answer('⚠️ This button is no longer supported. Please send the entry again.')
+        return
+    # Always recompute the warning, even for the date already shown: a deliberate pick of
+    # today replaces "Couldn't work out the date, so today was used."
+    changed = dict(pending, date=picked.isoformat(), date_warning=date_warning(picked, today))
+    try:
+        await _send_html(query.edit_message_text, _pending_card_text(changed), reply_markup=_keyboard_for(changed))
+    except Exception as exc:
+        print(f'❌ Date redraw failed: {exc}')
+        await query.answer("⚠️ Couldn't change the date, try again.")
+        return
+    if context.user_data.get('pending_cards', {}).get(message_id) is not pending:
+        await query.answer('⏳ This entry is already being saved or was cancelled.')
+        return
+    pending.update(changed)
+    # A tapped date answers the question an open "type a date" prompt was asking.
+    await _clear_date_prompt(context, query.message.chat_id, message_id)
+    await query.answer(f'📅 {picked.day} {picked:%b}')
 
 
 async def handle_split_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3533,6 +3700,7 @@ async def _card_tap(query, context: ContextTypes.DEFAULT_TYPE, message_id: int):
         if save_success:
             _mark_card_resolved(context, message_id, "saved")
             await _clear_split_prompt(context, query.message.chat_id, message_id)
+            await _clear_date_prompt(context, query.message.chat_id, message_id)
             # Reconstruct the full summary message to keep it in the chat history
             updated_summary = (
                 f"✅ <b>Saved to Ledger!</b>\n\n"
@@ -3592,6 +3760,7 @@ async def _card_tap(query, context: ContextTypes.DEFAULT_TYPE, message_id: int):
         cancelled = _take_pending_card(context, message_id)
         _mark_card_resolved(context, message_id, "cancelled")
         await _clear_split_prompt(context, query.message.chat_id, message_id)
+        await _clear_date_prompt(context, query.message.chat_id, message_id)
         # A flagged card says which kind of cancel this was (#58). cancelled can be None (a card
         # from before a restart), which just gets the plain wording.
         if cancelled and cancelled.get('suspected_duplicate'):
@@ -3694,6 +3863,7 @@ def get_application():
     app.add_handler(CallbackQueryHandler(handle_settle_up_button, pattern=r"^su:"))
     app.add_handler(CallbackQueryHandler(handle_payer_button, pattern=r"^payer:"))
     app.add_handler(CallbackQueryHandler(handle_card_button, pattern=r"^card:"))
+    app.add_handler(CallbackQueryHandler(handle_date_button, pattern=r"^date:"))
     app.add_handler(CallbackQueryHandler(handle_split_button, pattern=r"^split:"))
     app.add_handler(CallbackQueryHandler(handle_help_button, pattern=r"^help:"))
     app.add_handler(CallbackQueryHandler(handle_recent_button, pattern=r"^recent:"))
