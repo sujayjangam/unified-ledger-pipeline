@@ -23,9 +23,29 @@ forward from Phase 3. The scope is under "Group-trip splitting" in Phase 1 below
 means nothing gets logged. So nothing merges in the last two days before the trip. Anything new
 is tried on a Neon branch with a fictional trip-sized directory first.
 
-**Next up, before the freeze:**
+**Next up (from 2026-12-10): fewer features, simpler code.** The trip-time features went in
+fast, so feature work pauses here:
 
-1. Time the bot's screens on a phone, on the deployed bot and the test bot, the day before the
+1. Read through, check and simplify `app/bot_core.py` (about 3,700 lines). Split it into
+   smaller modules, cut what no longer earns its place, and check each handler's logic against
+   its rules in `CLAUDE.md`. Do it in small PRs that change no behaviour, each passing the gate.
+2. *(Parked.)* The "Change date" button
+   ([#192](https://github.com/sujayjangam/unified-ledger-pipeline/issues/192), PR #193 stays
+   open, unmerged). Five recent dates plus a typed date is too blunt. Telegram has no
+   date-picker input for bots, so a real picker is either a Mini App page with a native date
+   field (opened from a reply-keyboard button, so the date comes back as a normal message
+   through the webhook) or a month grid of inline buttons. Try the Mini App page on a phone
+   before choosing.
+3. Trips stay set up by `scripts/seed_directory.py`. Doing it in the bot (name, two dates,
+   members, family labels, review card) is an estimated 800–1,200 lines in chat screens.
+4. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
+   setup, the date picker, balances, the dashboard. It keeps Telegram's identity (the server
+   checks Telegram's signed `initData`), so there's no login of our own. Logging stays in chat.
+   Decide after step 1.
+
+**Before the trip (kept for the record):**
+
+1. *(Not done before the trip; #137 still open.)* Time the bot's screens on a phone, on the deployed bot and the test bot, the day before the
    freeze ([#137](https://github.com/sujayjangam/unified-ledger-pipeline/issues/137)). The
    production logs already show two slow steps: about 20–26 s for the first message after the
    bot sits idle, and 6–7 s for a typed settle card, which is all database round trips
