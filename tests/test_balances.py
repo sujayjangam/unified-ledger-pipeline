@@ -452,6 +452,22 @@ def test_trip_query_failure_is_none_not_an_empty_trip(monkeypatch):
     assert ledger_queries.get_trip_split_entries(7) is None
 
 
+def test_unsplit_trip_query_skips_transfers_and_fails_as_none(monkeypatch):
+    """The sheet-only list: trip entries with no split rows, never a top-up, never in balances."""
+    conn, ledger_queries = _fake_connection(monkeypatch, [])
+    row = dict(transaction_id='t9', date='2026-11-29', description='my own coffee', amount=550,
+               currency='AUD', paid_by=1)
+    conn.execute.return_value.mappings.return_value.all.return_value = [row]
+    assert ledger_queries.get_trip_unsplit_entries(7) == [{**row, 'splits': {}}]
+    sql, params = conn.execute.call_args.args
+    sql = ' '.join(str(sql).split())
+    assert params == {'trip_id': 7} and 't.trip_id = :trip_id' in sql
+    assert "t.transaction_type IS DISTINCT FROM 'Transfer'" in sql
+    assert 'NOT EXISTS (SELECT 1 FROM transaction_splits s' in sql and 'FROM transactions t' in sql
+    conn.execute.side_effect = RuntimeError('database is down')
+    assert ledger_queries.get_trip_unsplit_entries(7) is None
+
+
 @pytest.mark.parametrize('paid,expected', [
     (10000, {}),
     (4000, {('person', 1): -6000, ('person', 2): 6000}),

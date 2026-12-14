@@ -330,11 +330,13 @@ Env vars (`.env.example` shows the format):
   through `format_money` (built on `format_cents`).
 - A trip with a `sheet_id` has its own Google Sheets workbook, one row per bill
   ([ADR-0059](docs/decisions/0059-live-sheet-per-trip.md)). `refresh_trip_sheet`
-  (`app/services/trip_sheet.py`) rewrites its first tab after a confirmed split bill on the
-  trip, a saved payback, and a `/recent` delete or undo that changed a row. It runs after the
+  (`app/services/trip_sheet.py`) rewrites its first tab after any confirmed entry on the
+  trip, a saved payback, and a `/recent` delete or undo that changed a trip row. It runs after the
   card says saved, awaited, never `create_task` (Cloud Run gives CPU only during a request);
-  one write at a time per trip; it never raises, and a failure is only printed. Rows come from
-  `open_bill_shares`, at bill level before netting. Opposite open shares between two people
+  one write at a time per trip; it never raises, and a failure is only printed. Split rows come from
+  `open_bill_shares`, at bill level before netting. Every other trip entry but a transfer
+  (`get_trip_unsplit_entries`) is a "➖ Not split" row, display only: it never reaches the
+  balances, Summary or Settle in SGD, so nobody wonders whether it was logged. Opposite open shares between two people
   show as cleared by offset (display only). Values are RAW (a description starting
   with `=` stays text), written first and the rows below cleared after, so a failed call never
   blanks the sheet. The bot signs in as its Cloud Run identity (metadata server); locally only
@@ -342,7 +344,16 @@ Env vars (`.env.example` shows the format):
   a trip's bills or paybacks needs the same call. Workbook ids never go in the repo.
   A `Summary` tab (per currency: paybacks done, still to settle, paid on behalf of another family,
   paid within own family) is written after the bill tab; it must exist in the workbook,
-  created by hand like the sheet's formatting.
+  created by hand like the sheet's formatting. A `Settle in SGD` tab (`settle_rows`) is written
+  last, in its own try, so a missing tab never blocks the other two; it must exist too. It uses
+  only stored rates (`get_trip_rates`), never a lookup: a missing rate is a row saying so, never
+  a guess. Its payments are `one_currency`'s lines, and paybacks count on their clears side.
+  Each family row adds up (fronted − share + given − received − paid for others = position),
+  and a currency whose cents don't match `trip_payments` gets a ⚠️ row, never silence. Its
+  "Debts before simplifying" table (`debts_before_simplifying`) is display only, never paid
+  from. The bot formats this tab itself on every write (`_settle_format`, from the styles
+  `settle_sheet` returns), because its tables move; a failed format is only printed, after
+  the figures are written. A stored ECB or typed rate also refreshes the sheet.
 - The duplicate check runs before the card is shown, never inside the insert, and a failed check
   gives a normal card — it must never block a save
   ([ADR-0027](docs/decisions/0027-duplicate-warning-before-the-card.md)).

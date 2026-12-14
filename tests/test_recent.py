@@ -73,7 +73,7 @@ async def test_recent_sheet_hook(monkeypatch, action, changed, trip_id, split_co
     hook = AsyncMock(side_effect=refresh)
     monkeypatch.setattr(bot_core, 'refresh_trip_sheet', hook)
     await bot_core.handle_recent_button(update, context)
-    assert hook.await_count == int(changed is True and trip_id is not None and split_count > 0)
+    assert hook.await_count == int(changed is True and trip_id is not None)
     if action == 'undo':
         assert read.call_count == int(changed is True)
 

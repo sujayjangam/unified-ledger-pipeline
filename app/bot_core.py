@@ -538,7 +538,8 @@ async def handle_recent_button(update: Update, context: ContextTypes.DEFAULT_TYP
         await _send_html(query.edit_message_text, text, reply_markup=keyboard)
     except Exception as e:
         print(f"Could not redraw /recent: {e}")
-    if changed_entry and changed_entry.get('split_count'):
+    if changed_entry:
+        # Unsplit trip entries are on the sheet too, so any trip entry's delete or undo counts.
         await _refresh_saved_trip_sheet(changed_entry.get('trip_id'))
 
 async def today_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2338,12 +2339,14 @@ async def _open_sgd_screen(update, context):
         if trip is None:
             raise _SettlementUnavailable(BALS_NOT_MEMBER)
         data = _sgd_data(trip)
+        stored = False
         for currency in data[4]:
             if currency in data[2]:
                 continue
             found = await reference_rate('SGD', currency, min(trip.end_date, get_sgt_now().date()))
             if found and not upsert_trip_rate(trip.id, currency, *found, 'frankfurter'):
                 raise _SettlementUnavailable(BALS_ERROR)
+            stored = stored or bool(found)
         # Re-read so a racing typed agreement wins both storage and the displayed screen.
         text, keyboard = _sgd_screen(trip, directory)
     except Exception as exc:
@@ -2351,6 +2354,9 @@ async def _open_sgd_screen(update, context):
         return
     await query.answer()
     await _send_html(query.edit_message_text, text, reply_markup=keyboard)
+    if stored:
+        # A first stored rate fills the sheet's Settle in SGD tab (after the screen is drawn).
+        await _refresh_saved_trip_sheet(trip.id)
 
 
 def _sgd_prompt(trip, currency, row, names):
@@ -2426,6 +2432,8 @@ async def _sgd_rate_reply(update, context, directory):
             return True
         await _delete_quietly(context.bot, message.chat_id, replied.message_id)
         await _send_fresh_sgd(context, message.chat_id, sender.id, trip_id, directory)
+        # A typed rate changes every SGD figure on the sheet's Settle in SGD tab.
+        await _refresh_saved_trip_sheet(trip_id)
     return True
 
 
@@ -3547,8 +3555,9 @@ async def _card_tap(query, context: ContextTypes.DEFAULT_TYPE, message_id: int):
             )
             # Editing the text. By omitting 'reply_markup', Telegram automatically removes the buttons.
             await _send_html(query.edit_message_text, updated_summary)
-            if _owed_split(transaction_to_save):
-                await _refresh_saved_trip_sheet(transaction_to_save.get('trip_id'))
+            # Every trip entry is on the sheet's bill tab, split or not (an unsplit one as
+            # "Not split"), so any saved trip entry refreshes it. None means no trip: no call.
+            await _refresh_saved_trip_sheet(transaction_to_save.get('trip_id'))
         else:
             # Put the entry back and hand the buttons back with it, so a transient database
             # failure costs a retry rather than the whole entry. It keeps its original

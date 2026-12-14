@@ -62,11 +62,11 @@ def _txn(idempotency_key="key-1"):
 
 @pytest.mark.parametrize("trip_id, split, success, raises, expected", [
     (7, True, True, False, True), (None, True, True, False, False),
-    (7, False, True, False, False), (7, True, False, False, False),
+    (7, False, True, False, True), (7, True, False, False, False),
     (7, True, True, True, True),
 ])
 async def test_saved_expense_sheet_hook(monkeypatch, trip_id, split, success, raises, expected):
-    """Refresh only a saved trip split, after the saved card, tolerating refresh failure."""
+    """Refresh after any saved trip entry (split or not), after the saved card, tolerating failure."""
     update, context, query = _make_callback()
     transaction = {**_txn(), "trip_id": trip_id, "paid_by_participant_id": 1}
     if split:
