@@ -206,7 +206,9 @@ def get_trip_settlements(trip_id: int | None = None, *, conn=None):
             rows = conn.execute(text('''
                 SELECT id, date, from_participant_id AS from_id, to_participant_id AS to_id,
                        for_participant_id AS for_id,
-                       clears_cents AS cents, clears_currency AS currency, paid_cents, paid_currency
+                       clears_cents AS cents, clears_currency AS currency, paid_cents, paid_currency,
+                       -- Display only, for the trip sheet's Paybacks tab; no balance reads them.
+                       note, fx_rate
                 FROM settlements WHERE trip_id IS NOT DISTINCT FROM :trip_id
                 ORDER BY date, created_at, id
             '''), {"trip_id": trip_id}).mappings().all()

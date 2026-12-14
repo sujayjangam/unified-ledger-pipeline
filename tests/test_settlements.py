@@ -697,6 +697,7 @@ def test_read_shape_order_and_failure(monkeypatch):
     assert ledger_queries.get_trip_settlements(7) == [dict(row, bills=[])]
     sql, params = conn.execute.call_args_list[0].args
     assert 'for_participant_id AS for_id' in str(sql)
+    assert 'note, fx_rate' in str(sql)
     assert 'ORDER BY date, created_at, id' in str(sql) and params == {'trip_id': 7}
     conn.execute.side_effect = RuntimeError('offline')
     assert ledger_queries.get_trip_settlements(7) is None

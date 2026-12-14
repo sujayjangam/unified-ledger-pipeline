@@ -834,18 +834,20 @@ def _bill_label(entry) -> str:
     return label
 
 
-def behalf_totals(entries, families, settlements, currency) -> tuple[dict, dict]:
+def behalf_totals(entries, families, settlements, currency, sources=None) -> tuple[dict, dict]:
     """Actual help to other units and individual relatives, never new debts.
 
     Replay oldest-first, including the caller's tie order, so later payments cannot
-    claim already cleared shares. Own-family totals exclude the giver.
+    claim already cleared shares. Own-family totals exclude the giver. A `sources` dict, if
+    given, is filled with {(giver, family unit): [1-based payback numbers]} for the help to
+    other units, numbered in the order of `settlements`.
     """
     entries, settlements = tuple(entries), tuple(settlements)
     history = []
     _fold_debts(entries, families, settlements, history)
     bills = {e.get('transaction_id'): e for e in entries}
     behalf, own = {}, {}
-    for s, (row_amounts, old_amounts) in zip(settlements, history):
+    for number, (s, (row_amounts, old_amounts)) in enumerate(zip(settlements, history), start=1):
         if s['currency'] != currency:
             continue
         # helped: {person id: cents} of this payback that really went to that person's
@@ -877,6 +879,8 @@ def behalf_totals(entries, families, settlements, currency) -> tuple[dict, dict]
             if cents > 0 and unit != giver_unit:
                 key = (s['from_id'], unit)
                 behalf[key] = behalf.get(key, 0) + cents
+                if sources is not None:
+                    sources.setdefault(key, []).append(number)
         for pid, cents in helped.items():
             if cents > 0 and pid != s['from_id'] and unit_of(pid, families) == giver_unit:
                 key = (s['from_id'], pid)

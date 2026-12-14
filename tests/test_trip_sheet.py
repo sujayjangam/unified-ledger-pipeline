@@ -25,7 +25,7 @@ def bill(key="one", **changes):
 
 def payback(cents, **changes):
     """An old rowless payback defaults to Bob paying Alice."""
-    return dict(from_id=2, to_id=1, cents=cents, currency="SGD", **changes)
+    return {**dict(from_id=2, to_id=1, cents=cents, currency="SGD"), **changes}
 
 
 def test_layout_paid_partial_unpaid_and_currencies():
@@ -123,7 +123,8 @@ async def test_write_then_clear_raw_ranges(writing, monkeypatch):
     transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(
         200, json=book if request.method == "GET" else {}))
     await sheet.refresh_trip_sheet(7)
-    assert [r.method for r in requests] == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET", "POST"]
+    assert [r.method for r in requests] == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET", "POST",
+                                            "PUT", "POST"]
     assert requests[0].url.path == f"/v4/spreadsheets/{SHEET_ID}/values/A1:J5"
     assert dict(requests[0].url.params) == {"valueInputOption": "RAW"}
     assert requests[1].url.path.endswith("/values/A6:J:clear")
@@ -146,6 +147,12 @@ async def test_write_then_clear_raw_ranges(writing, monkeypatch):
     assert formats[0] == {"repeatCell": {"range": {"sheetId": 42}, "cell": {"userEnteredFormat": {}},
                                          "fields": "userEnteredFormat"}}
     assert {r["repeatCell"]["range"]["sheetId"] for r in formats if "repeatCell" in r} == {42}
+    # The Paybacks tab is written last, in its own try.
+    paybacks = sheet.payback_rows("Beach", sheet.get_trip_split_entries.return_value, [], {}, NAMES, NOW)
+    assert requests[9].url.path.endswith(f"/values/'Paybacks'!A1:K{len(paybacks)}")
+    assert dict(requests[9].url.params) == {"valueInputOption": "RAW"}
+    assert json.loads(requests[9].content)["values"] == paybacks
+    assert requests[10].url.path.endswith(f"/values/'Paybacks'!A{len(paybacks) + 1}:K:clear")
     sheet.get_trip_rates.assert_called_once_with(7)
     sheet.get_trip_split_entries.assert_called_once_with(7)
     sheet.get_trip_settlements.assert_called_once_with(7)
@@ -242,7 +249,7 @@ async def test_trip_lock_covers_reads_through_clear(writing, monkeypatch):
     assert sheet.get_trip_split_entries.call_count == 1
     release.set()
     await asyncio.gather(first, second)
-    assert calls == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET"] * 2
+    assert calls == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET", "PUT", "POST"] * 2
     assert sheet.get_trip_split_entries.call_count == 2
 
 
@@ -437,7 +444,7 @@ async def test_settle_tab_failure_never_blocks_other_tabs(writing, monkeypatch, 
     requests = []
     transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(200, json={}))
     await sheet.refresh_trip_sheet(7)
-    assert len(requests) == 4
+    assert len(requests) == 6  # Bills and Summary, then the Paybacks tab is still written.
     assert capsys.readouterr().out.startswith("Settle in SGD tab not updated for trip 7:")
 
 
@@ -448,7 +455,7 @@ async def test_settle_tab_missing_prints(writing, monkeypatch, capsys):
         return httpx.Response(400 if "Settle" in request.url.path else 200, text="no\ntab")
     transport(monkeypatch, respond)
     await sheet.refresh_trip_sheet(7)
-    assert len(requests) == 5
+    assert len(requests) == 7
     assert capsys.readouterr().out == "Settle in SGD tab not updated for trip 7: HTTP 400: no tab\n"
 
 
@@ -615,3 +622,96 @@ async def test_settle_format_failure_keeps_the_figures(writing, monkeypatch, cap
     out = capsys.readouterr().out
     assert out.startswith("Settle in SGD tab not formatted for trip 7:")
     assert [r.method for r in requests][:7] == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST"]
+
+
+def test_paybacks_tab_one_row_per_bill_cleared():
+    """Each bill row is its own line; # groups a payback; Cleared adds up with nothing twice."""
+    import json
+    from decimal import Decimal
+    entries = [bill("one"), bill("two", date=date(2026, 11, 23), description="taxi\n home", paid_by=2)]
+    settlements = [
+        payback(100000, date=date(2026, 11, 24), paid_cents=100000, paid_currency="SGD",
+                note="settle  dinner", fx_rate=None, bills=[
+                    dict(transaction_id="one", for_id=2, cents=100000, payer_id=1)]),
+        payback(5000, date=date(2026, 11, 25), from_id=3, currency="AUD", paid_cents=4400,
+                paid_currency="SGD", note=None, fx_rate=Decimal("1.1363636"), bills=[
+                    # A shortened line (ADR-0052): Bob's share of Alice's bill is paid
+                    # directly, and Carol's share of Bob's taxi is the same money passed on.
+                    dict(transaction_id="gone", for_id=2, cents=1500, payer_id=1),
+                    dict(transaction_id="one", for_id=2, cents=3000, payer_id=1),
+                    dict(transaction_id="two", for_id=3, cents=3000, payer_id=2)]),
+        payback(700, date="2026-11-26", note="Bob", bills=[]),
+    ]
+    rows = sheet.payback_rows("Beach", entries, settlements, {}, NAMES, NOW)
+    assert all(len(row) == 11 for row in rows)
+    assert not any("\n" in str(cell) for row in rows for cell in row)  # One line per row.
+    json.dumps(rows)  # Decimal and date must never reach the JSON body.
+    assert rows[0][0] == "Beach · paybacks"
+    assert rows[5][0] == "Nobody paid for another family."
+    rows = rows[rows.index(["Every payback, one row per bill it cleared"] + [""] * 10) - 1:]
+    assert rows[3] == ["#", "Date", "From", "To", "Payback amount", "Cur", "Bill", "Bill date",
+                       "Share of", "Whole payback", "Note"]
+    assert rows[4] == [1, "2026-11-24", "Bob", "Alice", 1000.0, "SGD", "dinner with friends",
+                       "2026-11-22", "Bob", "SGD 1,000.00", "settle dinner"]
+    # A two-currency payback: the paid side on its first row only; an offset and a deleted bill.
+    assert rows[5] == [2, "2026-11-25", "Carol", "Alice", 15.0, "AUD", "(deleted bill)", "", "Bob",
+                       "SGD 44.00 @ 1.1363636", ""]
+    assert rows[6] == [2, "2026-11-25", "Carol", "Alice", 30.0, "AUD", "dinner with friends",
+                       "2026-11-22", "Bob", "", ""]
+    # The offset row's money is already in the direct rows: words only, never the column.
+    assert rows[7] == [2, "2026-11-25", "Carol", "Alice", "", "AUD",
+                       "taxi home (offset via Bob 30.00)", "2026-11-23", "Carol", "", ""]
+    # Cents beyond the direct rows get their own row, so the column still adds up.
+    assert rows[8] == [2, "2026-11-25", "Carol", "Alice", 5.0, "AUD",
+                       "– not tied to a bill (overpaid, owed back)", "", "", "", ""]
+    # An old payback with no paid side read falls back to its cleared amount.
+    assert rows[9] == [3, "2026-11-26", "Bob", "Alice", 7.0, "SGD",
+                       "– no bill rows saved (clears the line's oldest open bills)", "", "",
+                       "SGD 7.00", "Bob"]
+    assert len(rows) == 10
+    for currency in ("SGD", "AUD"):
+        shown = sum(round(r[4] * 100) for r in rows[4:] if r[5] == currency and r[4] != "")
+        assert shown == sum(s["cents"] for s in settlements if s["currency"] == currency)
+
+
+def test_paybacks_tab_empty_and_unknown_names():
+    rows = sheet.payback_rows("Beach", [], [], {}, {}, NOW)
+    assert rows[5][0] == "Nobody paid for another family."
+    assert rows[-1] == ["No paybacks on this trip yet."] + [""] * 10
+    rows = sheet.payback_rows("Beach", [], [payback(100, date="2026-11-22", from_id=9)], {}, {}, NOW)
+    assert rows[-1][2:4] == ["Person 9", "Person 1"]
+
+
+def test_paybacks_tab_says_who_to_pay_back_outside_the_bot():
+    """Help to another family is listed with its payback numbers; help inside one is not."""
+    entries = [bill(splits={2: 100, 3: 200, 4: 300}), bill("aud", currency="AUD", splits={4: 400})]
+    # Bob (Blue) pays Alice for Carol (Blue, own family) and for Dave (Red, another family).
+    settlements = [payback(150, for_id=3, date="2026-11-23"), payback(200, for_id=4, date="2026-11-23"),
+                   payback(400, for_id=4, currency="AUD", date="2026-11-24"),
+                   payback(100, for_id=4, date="2026-11-25")]
+    families = {2: "Blue", 3: "Blue", 4: "Red"}
+    names = {**NAMES, 4: "Dave"}
+    rows = sheet.payback_rows("Beach", entries, settlements, families, names, NOW)
+    assert rows[3][0] == "Who to pay back outside the bot"
+    assert rows[5:9] == [
+        ["Family", "Pay back to", "Amount", "Cur", "Paid for you in payback #"] + [""] * 6,
+        ["Red family", "Bob", 4.0, "AUD", "3"] + [""] * 6,
+        ["Red family", "Bob", 3.0, "SGD", "2, 4"] + [""] * 6,
+        [""] * 11]
+    # The same figures as the Summary tab, so the two never disagree.
+    other, _ = sheet.behalf_totals(entries, families, settlements, "SGD")
+    assert other == {(2, ("family", "Red")): 300}
+
+
+async def test_paybacks_tab_missing_only_prints(writing, monkeypatch, capsys):
+    """A workbook with no Paybacks tab keeps every other tab written."""
+    requests = []
+    def respond(request):
+        requests.append(request)
+        if "Paybacks" in request.url.path:
+            return httpx.Response(400, text="no\ntab")
+        return httpx.Response(200, json={})
+    transport(monkeypatch, respond)
+    await sheet.refresh_trip_sheet(7)
+    assert [r for r in requests if "Paybacks" in r.url.path] == [requests[-1]]
+    assert capsys.readouterr().out.endswith("Paybacks tab not updated for trip 7: HTTP 400: no tab\n")
