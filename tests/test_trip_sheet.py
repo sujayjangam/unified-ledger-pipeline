@@ -148,7 +148,7 @@ async def test_write_then_clear_raw_ranges(writing, monkeypatch):
                                          "fields": "userEnteredFormat"}}
     assert {r["repeatCell"]["range"]["sheetId"] for r in formats if "repeatCell" in r} == {42}
     # The Paybacks tab is written last, in its own try.
-    paybacks = sheet.payback_rows("Beach", sheet.get_trip_split_entries.return_value, [], NAMES, NOW)
+    paybacks = sheet.payback_rows("Beach", sheet.get_trip_split_entries.return_value, [], {}, NAMES, NOW)
     assert requests[9].url.path.endswith(f"/values/'Paybacks'!A1:K{len(paybacks)}")
     assert dict(requests[9].url.params) == {"valueInputOption": "RAW"}
     assert json.loads(requests[9].content)["values"] == paybacks
@@ -642,11 +642,13 @@ def test_paybacks_tab_one_row_per_bill_cleared():
                     dict(transaction_id="two", for_id=3, cents=3000, payer_id=2)]),
         payback(700, date="2026-11-26", note="Bob", bills=[]),
     ]
-    rows = sheet.payback_rows("Beach", entries, settlements, NAMES, NOW)
+    rows = sheet.payback_rows("Beach", entries, settlements, {}, NAMES, NOW)
     assert all(len(row) == 11 for row in rows)
     assert not any("\n" in str(cell) for row in rows for cell in row)  # One line per row.
     json.dumps(rows)  # Decimal and date must never reach the JSON body.
-    assert rows[0][0] == "Beach: every payback, one row per bill it cleared"
+    assert rows[0][0] == "Beach · paybacks"
+    assert rows[5][0] == "Nobody paid for another family."
+    rows = rows[rows.index(["Every payback, one row per bill it cleared"] + [""] * 10) - 1:]
     assert rows[3] == ["#", "Date", "From", "To", "Payback amount", "Cur", "Bill", "Bill date",
                        "Share of", "Whole payback", "Note"]
     assert rows[4] == [1, "2026-11-24", "Bob", "Alice", 1000.0, "SGD", "dinner with friends",
@@ -673,10 +675,32 @@ def test_paybacks_tab_one_row_per_bill_cleared():
 
 
 def test_paybacks_tab_empty_and_unknown_names():
-    rows = sheet.payback_rows("Beach", [], [], {}, NOW)
-    assert rows[4] == ["No paybacks on this trip yet."] + [""] * 10
-    rows = sheet.payback_rows("Beach", [], [payback(100, date="2026-11-22", from_id=9)], {}, NOW)
-    assert rows[4][2:4] == ["Person 9", "Person 1"]
+    rows = sheet.payback_rows("Beach", [], [], {}, {}, NOW)
+    assert rows[5][0] == "Nobody paid for another family."
+    assert rows[-1] == ["No paybacks on this trip yet."] + [""] * 10
+    rows = sheet.payback_rows("Beach", [], [payback(100, date="2026-11-22", from_id=9)], {}, {}, NOW)
+    assert rows[-1][2:4] == ["Person 9", "Person 1"]
+
+
+def test_paybacks_tab_says_who_to_pay_back_outside_the_bot():
+    """Help to another family is listed with its payback numbers; help inside one is not."""
+    entries = [bill(splits={2: 100, 3: 200, 4: 300}), bill("aud", currency="AUD", splits={4: 400})]
+    # Bob (Blue) pays Alice for Carol (Blue, own family) and for Dave (Red, another family).
+    settlements = [payback(150, for_id=3, date="2026-11-23"), payback(200, for_id=4, date="2026-11-23"),
+                   payback(400, for_id=4, currency="AUD", date="2026-11-24"),
+                   payback(100, for_id=4, date="2026-11-25")]
+    families = {2: "Blue", 3: "Blue", 4: "Red"}
+    names = {**NAMES, 4: "Dave"}
+    rows = sheet.payback_rows("Beach", entries, settlements, families, names, NOW)
+    assert rows[3][0] == "Who to pay back outside the bot"
+    assert rows[5:9] == [
+        ["Family", "Pay back to", "Amount", "Cur", "Paid for you in payback #"] + [""] * 6,
+        ["Red family", "Bob", 4.0, "AUD", "3"] + [""] * 6,
+        ["Red family", "Bob", 3.0, "SGD", "2, 4"] + [""] * 6,
+        [""] * 11]
+    # The same figures as the Summary tab, so the two never disagree.
+    other, _ = sheet.behalf_totals(entries, families, settlements, "SGD")
+    assert other == {(2, ("family", "Red")): 300}
 
 
 async def test_paybacks_tab_missing_only_prints(writing, monkeypatch, capsys):

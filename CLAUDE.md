@@ -354,8 +354,11 @@ Env vars (`.env.example` shows the format):
   from. The bot formats this tab itself on every write (`_settle_format`, from the styles
   `settle_sheet` returns), because its tables move; a failed format is only printed, after
   the figures are written. A stored ECB or typed rate also refreshes the sheet. A `Paybacks`
-  tab (`payback_rows`, #197) is written last, in its own try, and must exist too: every
-  payback as recorded, one row per bill row, one line per cell, display only. Its Payback
+  tab (`payback_rows`, #197) is written last, in its own try, and must exist too. It opens
+  with "Who to pay back outside the bot": help to another family from `behalf_totals` (the
+  Summary tab's figures, never a second calculation), with the payback numbers behind each
+  line; help inside a family is left out. Below it, every payback as recorded, one row per
+  bill row, one line per cell, display only. Its Payback
   amount column adds up to what the paybacks cleared, never counting a cent twice (cents
   beyond a payback's direct rows get their own row; an offset row's amount is in its words,
   never the column, since its direct rows already count that money; Whole payback is on the

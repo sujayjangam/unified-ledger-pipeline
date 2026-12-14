@@ -157,8 +157,14 @@ PAYBACKS_TAB = "Paybacks"
 _PAYBACKS_WIDTH = 11  # A..K
 
 
-def payback_rows(trip_name, entries, settlements, names, now, unsplit=()) -> list[list]:
-    """The 'Paybacks' tab: every payback on the trip as recorded, one row per bill it cleared.
+def payback_rows(trip_name, entries, settlements, families, names, now, unsplit=()) -> list[list]:
+    """The 'Paybacks' tab: who to pay back outside the bot, then every payback as recorded,
+    one row per bill it cleared.
+
+    The first table is for people who don't read the detail: when someone paid another
+    family's trip debts, the bot counts those debts as cleared and never asks for the money
+    again, so the family has to pay that person back directly. Its amounts are behalf_totals,
+    the same figures as the Summary tab and /trip_bals. Help inside a family is left out.
 
     One line per row and no multi-line cells, so a sheet filter works on any column. The #
     column groups a payback's rows. Payback amount is the part of the payback on that row,
@@ -176,12 +182,36 @@ def payback_rows(trip_name, entries, settlements, names, now, unsplit=()) -> lis
     def name_of(person):
         return names.get(person, f"Person {person}")
 
+    entries, settlements = tuple(entries), tuple(settlements)
     rows = [
-        [f"{trip_name}: every payback, one row per bill it cleared"],
-        [f"Updated {now.day} {now:%b %Y %H:%M} SGT. Rows with the same # are one payback. "
-         "Payback amount is the part on that row, in the bills' currency; Whole payback "
-         "is what changed hands, with the rate when it was another currency."],
+        [f"{trip_name} · paybacks"],
+        [f"Updated {now.day} {now:%b %Y %H:%M} SGT."],
         [],
+        ["Who to pay back outside the bot"],
+        ["Someone paid these families' trip debts for them. The bot counts those debts as "
+         "cleared, so it won't ask for this money anywhere else: pay the person back directly."],
+    ]
+    owed_back = []
+    for currency in sorted({s["currency"] for s in settlements}):
+        sources = {}
+        behalf, _ = behalf_totals(entries, families, settlements, currency, sources)
+        for (giver, unit), cents in behalf.items():
+            family = name_of(unit[1]) if unit[0] == "person" else unit_name(unit, names)
+            owed_back.append((family, name_of(giver), cents, currency,
+                              ", ".join(str(n) for n in sources.get((giver, unit), ()))))
+    if owed_back:
+        rows.append(["Family", "Pay back to", "Amount", "Cur", "Paid for you in payback #"])
+        rows.extend([family, giver, _number(cents), currency, numbers]
+                    for family, giver, cents, currency, numbers
+                    in sorted(owed_back, key=lambda r: (r[3], -r[2], r[0], r[1])))
+    else:
+        rows.append(["Nobody paid for another family."])
+    rows += [
+        [],
+        ["Every payback, one row per bill it cleared"],
+        ["Rows with the same # are one payback. Payback amount is the part on that row, in the "
+         "bills' currency; Whole payback is what changed hands, with the rate when it was "
+         "another currency."],
         ["#", "Date", "From", "To", "Payback amount", "Cur", "Bill", "Bill date", "Share of",
          "Whole payback", "Note"],
     ]
@@ -650,11 +680,11 @@ async def _write_settle_tab(client, url, trip_id, trip_name, entries, settlement
         print(f"{SETTLE_TAB} tab not formatted for trip {trip_id}: {exc}")
 
 
-async def _write_paybacks_tab(client, url, trip_id, trip_name, entries, settlements, names, now,
-                              unsplit):
+async def _write_paybacks_tab(client, url, trip_id, trip_name, entries, settlements, families,
+                              names, now, unsplit):
     """Write the 'Paybacks' tab in its own try, so a missing tab never blocks the others."""
     try:
-        rows = payback_rows(trip_name, entries, settlements, names, now, unsplit)
+        rows = payback_rows(trip_name, entries, settlements, families, names, now, unsplit)
         tab = f"'{PAYBACKS_TAB}'"
         last = _column(_PAYBACKS_WIDTH)
         response = await client.put(f"{url}/{tab}!A1:{last}{len(rows)}",
@@ -716,7 +746,7 @@ async def refresh_trip_sheet(trip_id: int) -> None:
                 await _write_settle_tab(client, url, trip_id, trip_name, entries, settlements,
                                         families, names, now)
                 await _write_paybacks_tab(client, url, trip_id, trip_name, entries, settlements,
-                                          names, now, unsplit)
+                                          families, names, now, unsplit)
     except httpx.HTTPStatusError as exc:
         detail = " ".join(exc.response.text.split())[:300]
         print(f"Trip sheet not updated for trip {trip_id}: HTTP {exc.response.status_code}: {detail}")

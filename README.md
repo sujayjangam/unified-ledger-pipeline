@@ -228,8 +228,9 @@ the options turned down, and what it cost. The ones that shaped the system most:
   received, paid for other families, position, each row adding up), every person-to-person
   debt before simplifying, the 💱 All in SGD payments still to make after it, and what the
   trip cost each person, formatted by the bot on every write; it is also rewritten after a rate is stored
-  or typed, and says so instead when a rate isn't set. A `Paybacks` tab lists every payback
-  as recorded, one row per bill it cleared: who paid whom, when, the amount, the bill and
+  or typed, and says so instead when a rate isn't set. A `Paybacks` tab starts with who to pay
+  back outside the bot (when someone paid another family's debts, that family owes them
+  directly), then lists every payback as recorded, one row per bill it cleared: who paid whom, when, the amount, the bill and
   whose share, what changed hands (with the rate when it was another currency), and the note.
   Each trip has its own workbook, so one trip's
   people never see another's bills, and the bot writes as its own Cloud Run identity, with no
