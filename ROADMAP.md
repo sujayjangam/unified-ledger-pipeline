@@ -38,7 +38,12 @@ fast, so feature work pauses here:
    before choosing.
 3. Trips stay set up by `scripts/seed_directory.py`. Doing it in the bot (name, two dates,
    members, family labels, review card) is an estimated 800–1,200 lines in chat screens.
-4. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
+4. *(Shipped 2026-12-14, an exception to the pause, asked for to settle the Sydney trip.)* A
+   `Settle in SGD` tab in the trip workbook: each family's position at the trip's rates, the
+   debts before simplifying, the payments still to make after it, and each person's trip
+   cost, formatted by the bot. A trip's workbook needs the tab added by hand. The bill tab also lists every unsplit trip entry as "➖ Not split", so nobody
+   wonders whether something was logged.
+5. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
    setup, the date picker, balances, the dashboard. It keeps Telegram's identity (the server
    checks Telegram's signed `initData`), so there's no login of our own. Logging stays in chat.
    Decide after step 1.

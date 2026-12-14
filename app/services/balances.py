@@ -642,6 +642,19 @@ def trip_payments(entries, families: dict, settlements=()) -> list[tuple[str, Pa
             for (debtor, creditor), cents in sorted(result.lines[currency].items(),
                 key=lambda item: (-item[1], item[0][0][0], str(item[0][0][1]), item[0][1]))]
 
+
+def debts_before_simplifying(entries, families: dict, settlements=()) -> dict:
+    """Each person's debt to each other person, as the bills and paybacks leave it.
+
+    {currency: {(debtor id, creditor id): cents}}: the same replay unit_balances starts
+    from, before loops cancel, shortcuts move a debt or families roll up. Between two people
+    in one currency only one direction is ever kept. Display only (the sheet shows it beside
+    the simplified payments, so people can see where those came from); never pay from it.
+    """
+    debts, _, _ = _fold_debts(entries, families, settlements)
+    return {currency: {edge: cents for edge, cents in owed.items() if cents}
+            for currency, owed in debts.items()}
+
 NO_SPLITS_LINE = "No split entries on this trip yet."
 NO_PAYER_LINE = "⚠️ {count} split {entries} no payer recorded, so {they} not counted."
 

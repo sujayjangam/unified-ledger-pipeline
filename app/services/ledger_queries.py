@@ -282,3 +282,30 @@ def get_trip_split_entries(trip_id: int | None = None, *, conn=None):
         })
         entry["splits"][participant_id] = share_cents
     return list(entries.values())
+
+
+def get_trip_unsplit_entries(trip_id: int, *, conn=None):
+    """A trip's entries with no split rows, for the sheet's bill tab only (display, never balances).
+
+    Same shape as get_trip_split_entries with empty splits, oldest first. Transfers (YouTrip
+    top-ups and other money moved between accounts) are left out: they are not spending.
+    Returns None on a failed read, never an empty list.
+    """
+    try:
+        with (nullcontext(conn) if conn is not None else get_read_connection()) as conn:
+            rows = conn.execute(text('''
+                SELECT t.transaction_id, t.date, t.description, t.amount, t.currency,
+                       COALESCE(t.paid_by_participant_id, a.owner_participant_id,
+                                t.entered_by_participant_id) AS paid_by
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                WHERE t.trip_id = :trip_id
+                  AND t.transaction_type IS DISTINCT FROM 'Transfer'
+                  AND NOT EXISTS (SELECT 1 FROM transaction_splits s
+                                  WHERE s.transaction_id = t.transaction_id)
+                ORDER BY t.date, t.created_at, t.transaction_id
+            '''), {"trip_id": trip_id}).mappings().all()
+    except Exception as e:
+        print(f"❌ Query Error: {e}")
+        return None
+    return [dict(row, splits={}) for row in rows]

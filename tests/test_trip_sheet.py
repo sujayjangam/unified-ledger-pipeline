@@ -33,7 +33,8 @@ def test_layout_paid_partial_unpaid_and_currencies():
     entries = [bill(), bill("two", currency="AUD", date=date(2026, 11, 23), description="=1+1")]
     rows = sheet.sheet_rows("Beach", entries, [payback(100000), payback(12345, for_id=3)], {}, NAMES, NOW)
     assert all(len(row) == 10 for row in rows)
-    assert rows[0][0] == "Beach: every split bill, one row each, before netting"
+    assert rows[0][0] == "Beach: every trip entry, one row each, before netting"
+    assert rows[3][4] == "Owed to / paid by"
     assert rows[1][0] == ("Updated 22 Nov 2026 21:05 SGT. /trip_bals nets these into fewer payments, "
                           "so its lines differ.")
     assert rows[4] == ["2026-11-22", "dinner with friends", "SGD", 3000.0, "Alice",
@@ -61,7 +62,7 @@ def test_no_payer_and_empty_trip():
                           "", "", "", "⚠️ Not counted in balances"]
     rows = sheet.sheet_rows("Beach", [], [], {}, NAMES, NOW)
     assert rows[3][0] == "Date"
-    assert rows[4] == ["No split bills on this trip yet."] + [""] * 9
+    assert rows[4] == ["No entries on this trip yet."] + [""] * 9
     assert all(len(row) == 10 for row in rows)
 
 
@@ -75,6 +76,8 @@ def writing(monkeypatch):
     monkeypatch.setattr(sheet, "trip_families", lambda *_: ())
     monkeypatch.setattr(sheet, "get_trip_split_entries", MagicMock(return_value=[bill(description="=1+1")]))
     monkeypatch.setattr(sheet, "get_trip_settlements", MagicMock(return_value=[]))
+    monkeypatch.setattr(sheet, "get_trip_unsplit_entries", MagicMock(return_value=[]))
+    monkeypatch.setattr(sheet, "get_trip_rates", MagicMock(return_value={}))
     monkeypatch.setattr(sheet, "get_sgt_now", lambda: NOW)
     monkeypatch.setattr(sheet, "_access_token", AsyncMock(return_value="fictional-token"))
     monkeypatch.setattr(sheet, "_trip_locks", {})
@@ -100,7 +103,7 @@ async def test_no_target_skips_token_and_http(writing, monkeypatch):
     writing.execute.assert_not_called()
 
 
-@pytest.mark.parametrize("query", ["get_trip_split_entries", "get_trip_settlements"])
+@pytest.mark.parametrize("query", ["get_trip_split_entries", "get_trip_settlements", "get_trip_unsplit_entries"])
 @pytest.mark.parametrize("raises", [False, True])
 async def test_failed_read_never_writes(writing, monkeypatch, capsys, query, raises):
     """None and raised read failures must never publish an apparently settled trip."""
@@ -115,9 +118,12 @@ async def test_write_then_clear_raw_ranges(writing, monkeypatch):
     """The new contents land before stale rows are cleared, using RAW for formula text."""
     import json
     requests = []
-    transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(200, json={}))
+    book = {"sheets": [{"properties": {"sheetId": 0, "title": "Bills"}},
+                       {"properties": {"sheetId": 42, "title": "Settle in SGD"}}]}
+    transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(
+        200, json=book if request.method == "GET" else {}))
     await sheet.refresh_trip_sheet(7)
-    assert [r.method for r in requests] == ["PUT", "POST", "PUT", "POST"]
+    assert [r.method for r in requests] == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET", "POST"]
     assert requests[0].url.path == f"/v4/spreadsheets/{SHEET_ID}/values/A1:J5"
     assert dict(requests[0].url.params) == {"valueInputOption": "RAW"}
     assert requests[1].url.path.endswith("/values/A6:J:clear")
@@ -127,6 +133,20 @@ async def test_write_then_clear_raw_ranges(writing, monkeypatch):
     assert dict(requests[2].url.params) == {"valueInputOption": "RAW"}
     assert json.loads(requests[2].content)["values"] == summary
     assert requests[3].url.path.endswith(f"/values/'Summary'!A{len(summary) + 1}:E:clear")
+    settle = sheet.settle_rows("Beach", sheet.get_trip_split_entries.return_value, [], {}, NAMES, {}, NOW)
+    assert requests[4].url.path.endswith(f"/values/'Settle in SGD'!A1:H{len(settle)}")
+    assert dict(requests[4].url.params) == {"valueInputOption": "RAW"}
+    assert json.loads(requests[4].content)["values"] == settle
+    assert requests[5].url.path.endswith(f"/values/'Settle in SGD'!A{len(settle) + 1}:Z:clear")
+    assert requests[6].url.path.endswith(f"/values/'Settle in SGD'!I1:Z{len(settle)}:clear")
+    # Formatting comes last, aimed at the Settle tab's own id, after its figures are written.
+    assert requests[7].url.path == f"/v4/spreadsheets/{SHEET_ID}"
+    assert requests[8].url.path == f"/v4/spreadsheets/{SHEET_ID}:batchUpdate"
+    formats = json.loads(requests[8].content)["requests"]
+    assert formats[0] == {"repeatCell": {"range": {"sheetId": 42}, "cell": {"userEnteredFormat": {}},
+                                         "fields": "userEnteredFormat"}}
+    assert {r["repeatCell"]["range"]["sheetId"] for r in formats if "repeatCell" in r} == {42}
+    sheet.get_trip_rates.assert_called_once_with(7)
     sheet.get_trip_split_entries.assert_called_once_with(7)
     sheet.get_trip_settlements.assert_called_once_with(7)
     assert requests[0].headers["Authorization"] == "Bearer fictional-token"
@@ -222,7 +242,7 @@ async def test_trip_lock_covers_reads_through_clear(writing, monkeypatch):
     assert sheet.get_trip_split_entries.call_count == 1
     release.set()
     await asyncio.gather(first, second)
-    assert calls == ["PUT", "POST", "PUT", "POST"] * 2
+    assert calls == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST", "GET"] * 2
     assert sheet.get_trip_split_entries.call_count == 2
 
 
@@ -322,3 +342,276 @@ def test_offsets_stay_within_pair_currency_and_known_payer():
     reduced, offsets = sheet.offset_open_shares(entries, opened)
     assert reduced == {**opened, ('one', 2): 0, ('two', 1): 0}
     assert offsets == {('one', 2): 100, ('two', 1): 100}
+
+
+# The Settle in SGD tab. Fictional families: Blue (Alice, Bob), Red (Carol), Green (Dave).
+FAMILIES = {1: 'Blue', 2: 'Blue', 3: 'Red', 4: 'Green'}
+NAMES4 = {**NAMES, 4: 'Dave'}
+RATES = {'AUD': '1.175', 'MYR': '3.189'}
+
+
+def _table(rows, title):
+    """The rows under a title, up to the next blank row."""
+    start = next(i for i, r in enumerate(rows) if r[0] == title) + 1
+    end = next((i for i in range(start, len(rows)) if not any(rows[i])), len(rows))
+    return [r for r in rows[start:end]]
+
+
+def _settle_trip():
+    """Alice pays SGD, Carol pays AUD, Dave pays MYR; Bob pays Alice back inside Blue,
+    Carol pays Alice some SGD back, and Dave pays Alice for Red (help, never a debt)."""
+    entries = [
+        bill('sgd', splits={1: 100000, 2: 50000, 3: 100000, 4: 50000}),
+        bill('aud', currency='AUD', amount=117500, paid_by=3, splits={1: 58750, 3: 58750}),
+        bill('myr', currency='MYR', amount=31890, paid_by=4, splits={2: 15945, 4: 15945}),
+    ]
+    settlements = [payback(50000), {**payback(20000), "from_id": 3}, {**payback(30000, for_id=3), "from_id": 4}]
+    return entries, settlements
+
+
+def test_settle_family_rows_add_up_and_match_payments():
+    entries, settlements = _settle_trip()
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, RATES, NOW)
+    assert rows[0][0] == 'Beach · settle in SGD'
+    assert rows[2][0] == 'Rates: AUD 1.175, MYR 3.189 per SGD 1.'
+    assert not any(str(r[0]).startswith('⚠️') for r in rows)
+    table = _table(rows, 'Where each family stands (SGD)')
+    assert table[0] == ['Family', 'Fronted', 'Share', 'Paybacks given', 'Paybacks received',
+                        'Paid for others', 'Position', '']
+    families = {r[0]: r for r in table[1:-2]}
+    for fronted, share, given, received, behalf, position in (r[1:7] for r in families.values()):
+        assert round(fronted - share + given - received - behalf - position, 2) == 0
+    # Red got 300 of help from Green; the Blue-internal payback is left out.
+    assert families['Red family'][5] == -300.0 and families['Green family'][5] == 300.0
+    assert families['Blue family'][3:5] == [0.0, 500.0]
+    assert table[-2][0] == "Total" and table[-2][6] == 0.0
+    owed = sum(r[6] for r in families.values() if r[6] > 0)
+    payments = _table(rows, 'Payments to make, after simplifying (SGD)')
+    assert payments[0] == ['From', 'To', 'SGD', 'Made of', '', '', '', '']
+    paid = sum(r[2] for r in payments[1:] if r[0] != 'Paybacks done')
+    assert abs(paid - owed) <= 0.02  # one_currency rounds per payment
+    assert payments[-1][:3] == ['Paybacks done', 3, 1000.0]
+
+
+def test_settle_cost_per_person_keeps_currencies_apart():
+    entries, settlements = _settle_trip()
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, RATES, NOW)
+    table = _table(rows, 'What the trip cost each person')
+    assert table[0][:6] == ['Family', 'Person', 'SGD bills', 'AUD bills', 'MYR bills', 'Total SGD']
+    alice = next(r for r in table if r[1] == 'Alice')
+    assert alice[2:6] == [1000.0, 587.5, '', 1500.0]
+    assert table[-2][:6] == ['Total', '', 3000.0, 1175.0, 318.9, 4100.0]
+    assert all(len(r) == 8 for r in rows)
+
+
+def test_settle_missing_rate_says_so_and_stops():
+    entries, settlements = _settle_trip()
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, {'AUD': '1.175'}, NOW)
+    assert rows[2][0].startswith('MYR rate not set yet')
+    assert len(rows) == 3 and all(len(r) == 8 for r in rows)
+    assert sheet.settle_rows('Beach', [], [], {}, NAMES, {}, NOW)[2][0] == 'No split bills on this trip yet.'
+
+
+def test_settle_inside_family_lines_kept_apart():
+    rows = sheet.settle_rows('Beach', [bill(splits={1: 100, 2: 200}, amount=300)], [],
+                             FAMILIES, NAMES4, {}, NOW)
+    assert rows[2][0] == 'All bills are in SGD.'
+    assert _table(rows, 'Payments to make, after simplifying (SGD)')[0][0] == 'Nothing left to settle between families.'
+    inside = _table(rows, 'Inside families')
+    assert inside[1][:4] == ['Bob', 'Alice', 2.0, 'SGD 2.00']
+
+
+def test_made_of_signs_reverse_parts():
+    from app.services.one_currency import Part
+    parts = [Part(1, 'AUD', None, 13030, 0), Part(2, 'MYR', None, 25330, 0, reverse=True),
+             Part(3, 'AUD', None, 100, 0)]
+    assert sheet._made_of(parts) == 'AUD 131.30 − MYR 253.30'
+    assert sheet._made_of([Part(1, 'MYR', None, 500, 0, reverse=True)]) == '− MYR 5.00'
+
+
+@pytest.mark.parametrize("rates", [None, RuntimeError("read failed")])
+async def test_settle_tab_failure_never_blocks_other_tabs(writing, monkeypatch, capsys, rates):
+    """A failed rates read skips only the Settle tab; a missing tab is printed, not raised."""
+    monkeypatch.setattr(sheet, "get_trip_rates", MagicMock(
+        return_value=None, side_effect=rates if isinstance(rates, Exception) else None))
+    requests = []
+    transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(200, json={}))
+    await sheet.refresh_trip_sheet(7)
+    assert len(requests) == 4
+    assert capsys.readouterr().out.startswith("Settle in SGD tab not updated for trip 7:")
+
+
+async def test_settle_tab_missing_prints(writing, monkeypatch, capsys):
+    requests = []
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(400 if "Settle" in request.url.path else 200, text="no\ntab")
+    transport(monkeypatch, respond)
+    await sheet.refresh_trip_sheet(7)
+    assert len(requests) == 5
+    assert capsys.readouterr().out == "Settle in SGD tab not updated for trip 7: HTTP 400: no tab\n"
+
+
+def test_column_letters():
+    assert [sheet._column(n) for n in (1, 8, 26, 27)] == ['A', 'H', 'Z', 'AA']
+
+
+def test_unsplit_entries_listed_by_date_never_counted():
+    """Every trip entry gets a row; an unsplit one is 'Not split' and moves no money."""
+    split = [bill(date="2026-11-22"), bill("late", date="2026-11-24")]
+    unsplit = [bill("own", date="2026-11-23", splits={}, amount=5000, paid_by=2,
+                    description="my own  lunch"),
+               bill("same", date="2026-11-22", splits={}, amount=700, paid_by=3)]
+    rows = sheet.sheet_rows("Beach", split, [], {}, NAMES, NOW, unsplit)
+    body = rows[4:]
+    assert [r[0] for r in body] == ["2026-11-22", "2026-11-22", "2026-11-23", "2026-11-24"]
+    assert body[1] == ["2026-11-22", "dinner with friends", "SGD", 7.0, "Carol", "–", "", "", "", "➖ Not split"]
+    assert body[2][1:5] == ["my own lunch", "SGD", 50.0, "Bob"]
+    # The split rows are unchanged by the unsplit ones beside them.
+    assert body[0] == sheet.sheet_rows("Beach", split, [], {}, NAMES, NOW)[4]
+    only = sheet.sheet_rows("Beach", [], [], {}, NAMES, NOW, unsplit[:1])
+    assert only[4][-1] == "➖ Not split" and len(only) == 5
+
+
+async def test_unsplit_rows_reach_the_bill_tab(writing, monkeypatch):
+    import json
+    sheet.get_trip_unsplit_entries.return_value = [bill("own", splits={}, description="coffee")]
+    requests = []
+    transport(monkeypatch, lambda request: requests.append(request) or httpx.Response(200, json={}))
+    await sheet.refresh_trip_sheet(7)
+    sheet.get_trip_unsplit_entries.assert_called_once_with(7)
+    values = json.loads(requests[0].content)["values"]
+    assert values[-1][1] == "coffee" and values[-1][9] == "➖ Not split"
+    # Summary counts only split bills.
+    summary = sheet.summary_rows("Beach", sheet.get_trip_split_entries.return_value, [], {}, NAMES, NOW)
+    assert json.loads(requests[2].content)["values"] == summary
+
+
+def test_made_of_leaves_out_passed_on_money():
+    """A shortcut's middle person passing money on is not money this payer hands over."""
+    from app.services.one_currency import Part
+    parts = [Part(1, 'AUD', None, 7010, 0), Part(2, 'SGD', None, 5123, 0, giver=9),
+             Part(3, 'AUD', None, 6020, 0), Part(4, 'MYR', None, 300, 0, reverse=True, giver=1)]
+    assert sheet._made_of(parts) == 'AUD 130.30 − MYR 3.00'
+
+
+def test_settle_made_of_adds_up_to_each_line_on_a_shortcut():
+    """Each 'Made of' converts back to its line's SGD, to the cent per part."""
+    entries, settlements = _settle_trip()
+    entries = entries + [bill('chain', amount=1000, paid_by=4, splits={1: 500, 4: 500}),
+                         bill('chain2', currency='AUD', amount=1175, paid_by=1, splits={3: 1175})]
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, RATES, NOW)
+    for row in _table(rows, 'Payments to make, after simplifying (SGD)')[1:]:
+        if row[0] == 'Paybacks done':
+            continue
+        total = 0
+        terms = row[3].replace(' + ', '|+').replace(' − ', '|-').replace('− ', '-').split('|')
+        for term in terms:
+            sign = -1 if term.startswith('-') else 1
+            cur, amount = term.lstrip('+-').split(' ')
+            total += sign * float(amount.replace(',', '')) / (1 if cur == 'SGD' else float(RATES[cur]))
+        assert abs(total - row[2]) <= 0.02, row
+
+
+def test_settle_paybacks_with_no_bills_left_still_show():
+    """Every split bill deleted: a payback is owed back to its giver, never hidden."""
+    rows = sheet.settle_rows('Beach', [], [{**payback(500), 'from_id': 3}], FAMILIES, NAMES4, {}, NOW)
+    assert not any(r[0] == 'No split bills on this trip yet.' for r in rows)
+    payments = _table(rows, 'Payments to make, after simplifying (SGD)')
+    assert payments[1][:3] == ['Blue family', 'Carol', 5.0]
+
+
+def test_settle_fully_settled_currency_without_rate_is_left_out():
+    """A settled-up currency the 💱 screen never asked a rate for doesn't stop the tab."""
+    entries = [bill(splits={1: 100, 3: 200}, amount=300),
+               bill('aud', currency='AUD', amount=1000, paid_by=3, splits={1: 1000})]
+    settlements = [{**payback(1000), 'currency': 'AUD', 'from_id': 1, 'to_id': 3}]
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, {}, NOW)
+    assert rows[2][0] == 'All bills are in SGD.'
+    assert rows[3][0].startswith('AUD fully settled, with no rate stored')
+    families = {r[0]: r for r in _table(rows, 'Where each family stands (SGD)')[1:-2]}
+    assert families['Blue family'][6] == 2.0 and families['Red family'][6] == -2.0
+    assert not any(str(r[0]).startswith('⚠️') for r in rows)
+    # An open AUD payment without a rate still stops the tab.
+    rows = sheet.settle_rows('Beach', entries, [], FAMILIES, NAMES4, {}, NOW)
+    assert rows[2][0].startswith('AUD rate not set yet') and len(rows) == 3
+
+
+def test_settle_single_foreign_currency_shows_its_rate():
+    rows = sheet.settle_rows('Beach', [bill(currency='AUD', splits={1: 100, 3: 200}, amount=300)], [],
+                             FAMILIES, NAMES4, RATES, NOW)
+    assert rows[2][0] == 'Rates: AUD 1.175 per SGD 1.'
+
+
+def test_settle_debts_before_simplifying_are_per_person_and_unmoved():
+    """A chain Bob → Carol → Alice stays two lines before simplifying, in each currency."""
+    entries = [bill('c', amount=1000, paid_by=3, splits={2: 1000}),
+               bill('a', amount=1000, paid_by=1, splits={3: 1000}),
+               bill('aud', currency='AUD', amount=1175, paid_by=1, splits={4: 1175})]
+    rows = sheet.settle_rows('Beach', entries, [], FAMILIES, NAMES4, RATES, NOW)
+    table = _table(rows, 'Debts before simplifying')
+    assert table[0][:6] == ['From', 'Family', 'To', 'Currency', 'Amount', 'SGD']
+    assert [r[:6] for r in table[1:4]] == [
+        ['Bob', 'Blue family', 'Carol', 'SGD', 10.0, 10.0],
+        ['Carol', 'Red family', 'Alice', 'SGD', 10.0, 10.0],
+        ['Dave', 'Green family', 'Alice', 'AUD', 11.75, 10.0],
+    ]
+    assert table[4][0] == 'Total' and table[4][5] == 30.0
+    # After simplifying, Bob's 10 to Carol and Carol's 10 to Alice don't both survive.
+    after = _table(rows, 'Payments to make, after simplifying (SGD)')
+    assert len([r for r in after[1:] if r[0] != 'Paybacks done']) < 3
+
+
+def test_settle_debts_before_simplifying_take_paybacks_off():
+    entries, settlements = _settle_trip()
+    rows = sheet.settle_rows('Beach', entries, settlements, FAMILIES, NAMES4, RATES, NOW)
+    table = _table(rows, 'Debts before simplifying')
+    # Bob paid Alice back 500 of his 500 share: nothing left between them.
+    assert not any(r[0] == 'Bob' and r[2] == 'Alice' for r in table)
+    settled = sheet.settle_rows('Beach', [bill(splits={1: 100, 2: 200}, amount=300)],
+                                [payback(200)], FAMILIES, NAMES4, {}, NOW)
+    assert _table(settled, 'Debts before simplifying')[0][0] == 'Nobody owes anybody.'
+
+
+def test_settle_styles_point_at_their_rows():
+    entries, settlements = _settle_trip()
+    rows, styles = sheet.settle_sheet('Beach', entries, settlements, FAMILIES, NAMES4, RATES, NOW)
+    titles = [rows[i][0] for i, kind in sorted(styles.items()) if kind == 'title']
+    assert titles == ['Beach · settle in SGD', 'Where each family stands (SGD)',
+                      'Debts before simplifying', 'Payments to make, after simplifying (SGD)',
+                      'What the trip cost each person']
+    assert all(rows[i + 1][0] in ('Family', 'From') for i, k in styles.items()
+               if k == 'title' and i)
+    assert all(rows[i][0] in ('Total', 'Paybacks done') for i, k in styles.items() if k == 'total')
+    assert all(rows[i - 1][0] in ('Family', 'From') or styles.get(i - 1) == 'title'
+               for i, k in styles.items() if k == 'header')
+
+
+def test_settle_format_money_cells_only():
+    rows = [['Beach', '', ''], ['From', 'To', 'SGD'], ['Bob', 'Alice', 2.5], ['Paybacks done', 3, 1.0]]
+    requests = sheet._settle_format(9, rows, {0: 'title', 1: 'header', 3: 'total'})
+    money = [r["repeatCell"]["range"] for r in requests
+             if "numberFormat" in r.get("repeatCell", {}).get("cell", {}).get("userEnteredFormat", {})]
+    # The count 3 is an int and keeps its plain look; only the two amounts get decimals.
+    assert [(m["startRowIndex"], m["startColumnIndex"]) for m in money] == [(2, 2), (3, 2)]
+    assert requests[0]["repeatCell"]["fields"] == "userEnteredFormat"
+
+
+@pytest.mark.parametrize("failure", ["missing tab", "http"])
+async def test_settle_format_failure_keeps_the_figures(writing, monkeypatch, capsys, failure):
+    """Figures are written first; a failed format is only printed."""
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"sheets": []} if failure == "missing tab" else {
+                "sheets": [{"properties": {"sheetId": 1, "title": "Settle in SGD"}}]})
+        if request.url.path.endswith(":batchUpdate"):
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, json={})
+    transport(monkeypatch, respond)
+    await sheet.refresh_trip_sheet(7)
+    out = capsys.readouterr().out
+    assert out.startswith("Settle in SGD tab not formatted for trip 7:")
+    assert [r.method for r in requests][:7] == ["PUT", "POST", "PUT", "POST", "PUT", "POST", "POST"]

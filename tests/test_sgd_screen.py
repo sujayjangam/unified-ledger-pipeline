@@ -122,6 +122,7 @@ async def test_open_only_looks_up_missing_rates(sgd, directory):
     await bot.handle_bals_button(update, context)
     bot.reference_rate.assert_not_awaited()
     query.answer.assert_awaited_once_with()
+    bot._refresh_saved_trip_sheet.assert_not_awaited()  # Nothing stored, nothing to refresh.
     del sgd[1]['IDR']
     bot.reference_rate.return_value = Decimal(101), DAY
 
@@ -135,6 +136,7 @@ async def test_open_only_looks_up_missing_rates(sgd, directory):
     bot.reference_rate.assert_awaited_once_with('SGD', 'IDR', DAY)
     assert '1 SGD = 101 IDR' in query.edit_message_text.await_args.args[0]
     assert query.edit_message_text.await_args.kwargs["parse_mode"] == "HTML"
+    bot._refresh_saved_trip_sheet.assert_awaited_once_with(7)
 
 
 async def test_open_failed_rate_read_does_not_lookup(sgd, directory):
@@ -164,6 +166,7 @@ async def test_stateless_reply_upserts_canonical_rate_and_registers_report(sgd, 
     bot.extract_transactions.assert_not_awaited()
     assert context.user_data['bals_reports'][50] is directory
     assert context.bot.delete_message.await_args.kwargs['message_id'] == 30
+    bot._refresh_saved_trip_sheet.assert_awaited_once_with(7)
 
 
 async def test_bad_reply_replaces_prompt_and_deletes_reply_last(sgd, directory):
@@ -359,6 +362,7 @@ async def test_lookup_failure_leaves_missing_rate(sgd, directory):
     update, query = tap('bals:sgd:7')
     await bot.handle_bals_button(update, context_for(directory))
     bot.upsert_trip_rate.assert_not_called()
+    bot._refresh_saved_trip_sheet.assert_not_awaited()
     assert 'No IDR rate yet' in query.edit_message_text.await_args.args[0]
     assert not any(k.startswith('✅') for k in _buttons(query.edit_message_text.await_args.kwargs['reply_markup']))
 
@@ -370,6 +374,7 @@ async def test_rate_reply_storage_failure_is_error_not_success(sgd, directory):
     await bot.handle_text(update, context)
     update.message.reply_text.assert_awaited_once_with(bot.BALS_ERROR)
     context.bot.send_message.assert_not_awaited()
+    bot._refresh_saved_trip_sheet.assert_not_awaited()
     bot.extract_transactions.assert_not_awaited()
 
 

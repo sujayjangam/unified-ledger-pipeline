@@ -218,11 +218,17 @@ the options turned down, and what it cost. The ones that shaped the system most:
   [ADR-0053](docs/decisions/0053-other-currency-paybacks-at-a-reference-rate.md)).
 
 - A Google Sheet per trip: when a trip has its own workbook, the bot rewrites it after every
-  saved split bill or payback on the trip, and every delete or undo of a split bill. One row
-  per split bill: who paid, each person's
+  saved entry or payback on the trip, and every delete or undo of a trip entry. One row
+  per trip entry (an entry with no split shows as "➖ Not split"; top-ups are left off): who
+  paid, each person's
   share (✅ once paid back), paid back, still owed, and who still owes. The numbers are the
   same maths as `/trip_bals`, with opposite open shares between two people cleared by offset
-  for display only; a `Summary` tab adds netted totals and help given. Each trip has its own workbook, so one trip's
+  for display only; a `Summary` tab adds netted totals and help given. A `Settle in SGD` tab, at
+  the trip's stored rates, shows where each family stands (fronted, share, paybacks given and
+  received, paid for other families, position, each row adding up), every person-to-person
+  debt before simplifying, the 💱 All in SGD payments still to make after it, and what the
+  trip cost each person, formatted by the bot on every write; it is also rewritten after a rate is stored
+  or typed, and says so instead when a rate isn't set. Each trip has its own workbook, so one trip's
   people never see another's bills, and the bot writes as its own Cloud Run identity, with no
   key to keep ([ADR-0059](docs/decisions/0059-live-sheet-per-trip.md)).
 
