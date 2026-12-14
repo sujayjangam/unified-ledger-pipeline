@@ -42,7 +42,9 @@ fast, so feature work pauses here:
    `Settle in SGD` tab in the trip workbook: each family's position at the trip's rates, the
    debts before simplifying, the payments still to make after it, and each person's trip
    cost, formatted by the bot. A trip's workbook needs the tab added by hand. The bill tab also lists every unsplit trip entry as "➖ Not split", so nobody
-   wonders whether something was logged.
+   wonders whether something was logged. A `Paybacks` tab lists every payback, one row per
+   bill it cleared; it too must be added by hand
+   ([#197](https://github.com/sujayjangam/unified-ledger-pipeline/issues/197)).
 5. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
    setup, the date picker, balances, the dashboard. It keeps Telegram's identity (the server
    checks Telegram's signed `initData`), so there's no login of our own. Logging stays in chat.

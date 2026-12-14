@@ -153,6 +153,78 @@ def sheet_rows(trip_name, entries, settlements, families, names, now, unsplit=()
     return [row + [""] * (10 - len(row)) for row in rows]
 
 
+PAYBACKS_TAB = "Paybacks"
+_PAYBACKS_WIDTH = 11  # A..K
+
+
+def payback_rows(trip_name, entries, settlements, names, now, unsplit=()) -> list[list]:
+    """The 'Paybacks' tab: every payback on the trip as recorded, one row per bill it cleared.
+
+    One line per row and no multi-line cells, so a sheet filter works on any column. The #
+    column groups a payback's rows. Payback amount is the part of the payback on that row,
+    so it adds up down the column with nothing counted twice: cents a payback has beyond its
+    bill rows get their own row. Whole payback is text on the first row only, so it is never
+    summed twice either.
+
+    Display only: nothing here is netted or worked out, so it reads exactly what was saved.
+    Pure, like sheet_rows, so the tests check it with no network.
+    """
+    # A bill row names its bill by id; look the words up from the bills already read. A
+    # deleted bill is in neither list, so it gets a plain label, never a KeyError.
+    bills = {e["transaction_id"]: e for e in tuple(entries) + tuple(unsplit)}
+
+    def name_of(person):
+        return names.get(person, f"Person {person}")
+
+    rows = [
+        [f"{trip_name}: every payback, one row per bill it cleared"],
+        [f"Updated {now.day} {now:%b %Y %H:%M} SGT. Rows with the same # are one payback. "
+         "Payback amount is the part on that row, in the bills' currency; Whole payback "
+         "is what changed hands, with the rate when it was another currency."],
+        [],
+        ["#", "Date", "From", "To", "Payback amount", "Cur", "Bill", "Bill date", "Share of",
+         "Whole payback", "Note"],
+    ]
+    for number, s in enumerate(settlements, start=1):
+        currency = s["currency"]
+        paid_currency = s.get("paid_currency") or currency
+        # The whole payback, as handed over, on every payback's first row.
+        paid = f"{paid_currency} {_amount(s.get('paid_cents', s['cents']), paid_currency)}"
+        if paid_currency != currency:
+            if s.get("fx_rate") is not None:
+                # fx_rate is a Decimal, which JSON can't carry: plain text, never 1E+1.
+                paid += f" @ {Decimal(s['fx_rate']).normalize():f}"
+        note = " ".join((s.get("note") or "").split())
+        # (bill, bill date, share of, cents) for each row of this payback.
+        parts = []
+        for row in s.get("bills", ()):
+            bill = bills.get(row["transaction_id"])
+            label = ("(deleted bill)" if bill is None
+                     else " ".join((bill.get("description") or "").split()))
+            cents = row["cents"]
+            # A row on a bill the receiver didn't pay is an offset (ADR-0052): the same money
+            # passed on through a middle person, which the payback's direct rows already
+            # count. Its amount goes in the words, never the column, or a payback on a
+            # shortened line would add up to twice what was handed over.
+            if row.get("payer_id") is not None and row["payer_id"] != s["to_id"]:
+                label += f" (offset via {name_of(row['payer_id'])} {_amount(cents, currency)})"
+                cents = None
+            parts.append((label, "" if bill is None else str(bill["date"]),
+                          name_of(row["for_id"]), cents))
+        if not parts:
+            parts.append(("– no bill rows saved (clears the line's oldest open bills)", "", "",
+                          s["cents"]))
+        elif (extra := s["cents"] - sum(p[3] or 0 for p in parts)) > 0:
+            parts.append(("– not tied to a bill (overpaid, owed back)", "", "", extra))
+        for i, (label, bill_date, share_of, cents) in enumerate(parts):
+            rows.append([number, str(s["date"]), name_of(s["from_id"]), name_of(s["to_id"]),
+                         "" if cents is None else _number(cents), currency, label, bill_date, share_of,
+                         paid if i == 0 else "", note])
+    if not settlements:
+        rows.append(["No paybacks on this trip yet."])
+    return [row + [""] * (_PAYBACKS_WIDTH - len(row)) for row in rows]
+
+
 def summary_rows(trip_name, entries, settlements, families, names, now) -> list[list]:
     """Lay out netted totals and informational help from the same snapshot."""
     entries, settlements = tuple(entries), tuple(settlements)
@@ -578,6 +650,25 @@ async def _write_settle_tab(client, url, trip_id, trip_name, entries, settlement
         print(f"{SETTLE_TAB} tab not formatted for trip {trip_id}: {exc}")
 
 
+async def _write_paybacks_tab(client, url, trip_id, trip_name, entries, settlements, names, now,
+                              unsplit):
+    """Write the 'Paybacks' tab in its own try, so a missing tab never blocks the others."""
+    try:
+        rows = payback_rows(trip_name, entries, settlements, names, now, unsplit)
+        tab = f"'{PAYBACKS_TAB}'"
+        last = _column(_PAYBACKS_WIDTH)
+        response = await client.put(f"{url}/{tab}!A1:{last}{len(rows)}",
+                                    params={"valueInputOption": "RAW"}, json={"values": rows})
+        response.raise_for_status()
+        response = await client.post(f"{url}/{tab}!A{len(rows) + 1}:{last}:clear")
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = " ".join(exc.response.text.split())[:300]
+        print(f"{PAYBACKS_TAB} tab not updated for trip {trip_id}: HTTP {exc.response.status_code}: {detail}")
+    except Exception as exc:
+        print(f"{PAYBACKS_TAB} tab not updated for trip {trip_id}: {exc}")
+
+
 async def refresh_trip_sheet(trip_id: int) -> None:
     """Refresh a configured sheet without ever turning a saved bill into a failure."""
     global _off_printed
@@ -624,6 +715,8 @@ async def refresh_trip_sheet(trip_id: int) -> None:
                 response.raise_for_status()
                 await _write_settle_tab(client, url, trip_id, trip_name, entries, settlements,
                                         families, names, now)
+                await _write_paybacks_tab(client, url, trip_id, trip_name, entries, settlements,
+                                          names, now, unsplit)
     except httpx.HTTPStatusError as exc:
         detail = " ".join(exc.response.text.split())[:300]
         print(f"Trip sheet not updated for trip {trip_id}: HTTP {exc.response.status_code}: {detail}")

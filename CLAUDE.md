@@ -345,7 +345,7 @@ Env vars (`.env.example` shows the format):
   A `Summary` tab (per currency: paybacks done, still to settle, paid on behalf of another family,
   paid within own family) is written after the bill tab; it must exist in the workbook,
   created by hand like the sheet's formatting. A `Settle in SGD` tab (`settle_rows`) is written
-  last, in its own try, so a missing tab never blocks the other two; it must exist too. It uses
+  next, in its own try, so a missing tab never blocks the others; it must exist too. It uses
   only stored rates (`get_trip_rates`), never a lookup: a missing rate is a row saying so, never
   a guess. Its payments are `one_currency`'s lines, and paybacks count on their clears side.
   Each family row adds up (fronted − share + given − received − paid for others = position),
@@ -353,7 +353,13 @@ Env vars (`.env.example` shows the format):
   "Debts before simplifying" table (`debts_before_simplifying`) is display only, never paid
   from. The bot formats this tab itself on every write (`_settle_format`, from the styles
   `settle_sheet` returns), because its tables move; a failed format is only printed, after
-  the figures are written. A stored ECB or typed rate also refreshes the sheet.
+  the figures are written. A stored ECB or typed rate also refreshes the sheet. A `Paybacks`
+  tab (`payback_rows`, #197) is written last, in its own try, and must exist too: every
+  payback as recorded, one row per bill row, one line per cell, display only. Its Payback
+  amount column adds up to what the paybacks cleared, never counting a cent twice (cents
+  beyond a payback's direct rows get their own row; an offset row's amount is in its words,
+  never the column, since its direct rows already count that money; Whole payback is on the
+  first row only; a payback with no rows is one row of its whole amount).
 - The duplicate check runs before the card is shown, never inside the insert, and a failed check
   gives a normal card — it must never block a save
   ([ADR-0027](docs/decisions/0027-duplicate-warning-before-the-card.md)).
