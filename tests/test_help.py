@@ -102,6 +102,11 @@ def test_settle_examples_use_the_python_reader():
     from app.services.settle import read_settle
 
     examples = [line.removeprefix('• ') for line in TOPICS['settle'][1].splitlines() if line.startswith('• ')]
-    assert len(examples) == 4  # the three settle wordings and one family settle (ADR-0058)
+    # Three settle wordings, one paid on another family's behalf, one family settle (ADR-0058).
+    assert len(examples) == 5
     for example in examples:
         assert read_settle(example, PEOPLE, PEOPLE[0], FAMILIES).cents > 0
+    # "to" before "for": the receiver is read, and the named family alone is who it's for.
+    behalf = read_settle("Settle Erin paid 200 to Alice for the Lees", PEOPLE, PEOPLE[0], FAMILIES)
+    assert (behalf.giver_id, behalf.receiver_id) == (5, 1)
+    assert [part.people for part in behalf.parts] == [(3, 4)]
