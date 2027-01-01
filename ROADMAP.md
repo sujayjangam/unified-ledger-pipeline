@@ -47,8 +47,8 @@ fast, so feature work pauses here:
    ([#197](https://github.com/sujayjangam/unified-ledger-pipeline/issues/197)).
 5. *(Built 2027-01-01, on a branch, another exception to the pause: it blocked settling the Sydney
    trip.)* Anyone on the trip can supply the money for a family's "All in SGD" line
-   ([#200](https://github.com/sujayjangam/unified-ledger-pipeline/issues/200)). Needs migration
-   `0014_supplied_payments` on production before the merge. The same branch stops two paybacks
+   ([#200](https://github.com/sujayjangam/unified-ledger-pipeline/issues/200)). Migration
+   `0014_supplied_payments` ran on production on 2027-01-01. The same branch stops two paybacks
    on one card ticking the same bill share
    ([#202](https://github.com/sujayjangam/unified-ledger-pipeline/issues/202)).
 6. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
