@@ -297,10 +297,17 @@ Env vars (`.env.example` shows the format):
   rules and saves one ordinary payback per part with `add_settlement` (paid in SGD, the stored
   rate, `needs_statement_check` false), each to its own payment's receiver; a netted part is
   saved from the line's receiver and a shortcut's pass-on piece from its middle person
-  (`Part.giver`); a payment cut over several cards gets disjoint bill paths (`_sgd_paths`). Each
-  part's key is made when the card opens, so a failed Confirm retries only what's missing, and
-  the payer can't change after saving starts. The payer is never someone the card pays, and a
-  card that hands money back to the owing family is paid only from inside it. Full lines only.
+  (`Part.giver`); a payment cut over several cards gets disjoint bill paths (`_sgd_paths`), and
+  every payment on the screen draws its bills from one `share_pool`, so no share is ticked twice
+  (#202): never call `line_parts` there without the pool. Each
+  part's key is made when the card opens, the whole card is saved in one transaction
+  (`_save_sgd_parts`), so a failed Confirm saves nothing and a retry never saves twice, and
+  the payer can't change after saving starts. A family
+  member the card pays is never its payer. Anyone else on the trip but the receiver can supply
+  the money (#200, amendment to ADR-0051): the paybacks are still saved from the owing family
+  (`payer_for_family`), linked to one `supplied_payments` record of the line's net amount.
+  `supplied_totals` reads it for the sheet and "View paybacks" only: never add it to
+  `behalf_totals` (the Settle in SGD tab subtracts that) or to a balance. Full lines only.
 - A message whose first word is "settle" (or first words "family settle") is a payback, read
   by `app/services/settle.py` with no model
   ([ADR-0052](docs/decisions/0052-settle-up-by-typed-message.md),

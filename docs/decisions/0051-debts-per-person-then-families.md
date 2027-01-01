@@ -83,6 +83,20 @@ The Ngs drop out of "To settle". The Lees and the Ngs settle between themselves,
 - It's saved as two ordinary paybacks, the Lees to Bob and Bob to Alice, so each currency's
   screen clears as before; Bob's own debt to Alice is cleared first.
 
+## Amended 2027-01-01: someone else can supply the money ([#200](https://github.com/sujayjangam/unified-ledger-pipeline/issues/200))
+
+- On an "All in SGD" card, anyone on the trip but the receiver can be "Who paid". The paybacks are
+  saved as the owing family paying, the same rows as if a member had paid, plus one
+  `supplied_payments` record: who supplied the line's net amount, and for which family.
+- So a netted line, or a 💡 line with money in it for the person paying, needs no special case.
+  Example (fictional): the Lees owe Bob and Alice, and the screen shows one line, Lee family pays
+  Alice 12. Bob supplies it: the line clears, and the Lees owe Bob 12 outside the bot.
+- The record is display only (the sheet's Summary and Paybacks tabs, "View paybacks"), never a
+  debt. "Mark paid" and a typed settle still save an outside payer as the giver.
+
+Rejected: saving the outsider as the giver of each part (on a netted line it overstates what
+they handed over, and someone owed money on the line would be paying themselves).
+
 ## Rejected
 
 - **A family as one wallet** (ADR-0044, ADR-0047): hides debts between relatives.

@@ -241,7 +241,17 @@ class LinePart:
     hops: tuple
 
 
-def line_parts(entries, families, settlements, currency, owing_unit, creditor):
+def share_pool(entries, families, settlements) -> tuple[dict, dict]:
+    """The debts and open shares that several line_parts calls draw from together (#202).
+
+    Payments saved by one Confirm each pick their own bills. Picking from one pool, a share
+    taken by one is gone for the next, so no two paybacks tick the same share.
+    """
+    debts, _, shares = _fold_debts(tuple(entries), families, settlements)
+    return debts, shares
+
+
+def line_parts(entries, families, settlements, currency, owing_unit, creditor, pool=None):
     """Describe the bills behind one /trip_bals line, or None to save the payback rowless.
 
     Every line gets its bills, a normal one too (#188, ADR-0064): a direct piece is one hop,
@@ -252,16 +262,19 @@ def line_parts(entries, families, settlements, currency, owing_unit, creditor):
     except where simplifying moved part of a member's debt: the rows clear the line as
     shown, in full, where rowless would follow the raw debts and leave a remainder on it.
     None only when there is no line, or a hop has no bill behind it.
+
+    `pool` (share_pool) is shared with the other payments saved alongside this one: the shares
+    used here are taken out of it. Without one, this payment stands alone.
     """
     entries = tuple(entries)
-    debts, _, shares = _fold_debts(entries, families, settlements)
+    debts, shares = pool if pool is not None else share_pool(entries, families, settlements)
     pieces = _debt_pieces(debts.get(currency, {}), families)
     selected = [piece for (u, c), edge_parts in pieces.items()
                 if c == creditor and debtor_unit(u, c, families) == owing_unit
                 for piece in edge_parts]
     if not selected:
         return None
-    parts = []
+    parts, taken = [], []
     for path, cents in selected:
         hops = []
         for a, b in zip(path, path[1:]):
@@ -273,12 +286,16 @@ def line_parts(entries, families, settlements, currency, owing_unit, creditor):
                 used = min(left, shares.get(key, 0))
                 if used:
                     rows.append((key[0], a, b, used))
+                    taken.append((key, used))
                     shares[key] -= used
                     left -= used
                 if not left:
                     break
             if left:
-                # An owed-back overpayment has no bill: keep the rowless behaviour.
+                # An owed-back overpayment has no bill: keep the rowless behaviour, and put
+                # back what this payment took, so it can't starve the pool's other payments.
+                for key, used in taken:
+                    shares[key] += used
                 return None
             hops.append(tuple(rows))
         parts.append(LinePart(path[0], cents, tuple(hops)))
@@ -686,7 +703,9 @@ def _says(name: str, cents: int, currency: str, *, html=False) -> str:
 def balance_currencies(entries, settlements, payments) -> list[str]:
     """Keep settled and payerless split currencies visible, ordered alphabetically."""
     return sorted({e['currency'] for e in entries if e.get('splits')}
-                  | {s['currency'] for s in settlements} | {c for c, _ in payments})
+                  | {s['currency'] for s in settlements} | {c for c, _ in payments}
+                  # Supplied money is in SGD even on a trip with no SGD bill (#200).
+                  | {s['supplied_currency'] for s in settlements if s.get('supplied_payment_id')})
 
 
 def default_balance_currency(currencies, payments):
@@ -882,10 +901,40 @@ def behalf_totals(entries, families, settlements, currency, sources=None) -> tup
                 if sources is not None:
                     sources.setdefault(key, []).append(number)
         for pid, cents in helped.items():
-            if cents > 0 and pid != s['from_id'] and unit_of(pid, families) == giver_unit:
+            # Supplied money (#200) came from someone else, so the relative whose name is on
+            # the payback helped nobody: supplied_totals says who did.
+            if (cents > 0 and pid != s['from_id'] and unit_of(pid, families) == giver_unit
+                    and not s.get('supplied_payment_id')):
                 key = (s['from_id'], pid)
                 own[key] = own.get(key, 0) + cents
     return behalf, own
+
+
+def supplied_totals(families, settlements, currency) -> tuple[dict, dict, dict]:
+    """Money supplied for a family's "All in SGD" line by someone outside it (#200).
+
+    Those paybacks are saved as the family paying, so behalf_totals rightly finds no help in
+    them; this is the separate record of whom the family pays back. Kept apart from
+    behalf_totals because the Settle in SGD tab subtracts that from what each family gave.
+    Returns (other, own, sources) in behalf_totals' shapes: {(supplier, family unit): cents},
+    {(supplier, relative): cents}, and {(supplier, family unit): [1-based payback numbers]}.
+    """
+    other, own, sources, seen = {}, {}, {}, set()
+    for number, s in enumerate(settlements, start=1):
+        record = s.get('supplied_payment_id')
+        if not record or s['supplied_currency'] != currency:
+            continue
+        giver, person = s['supplied_by_id'], s['supplied_for_id']
+        unit = unit_of(person, families)
+        inside = unit == unit_of(giver, families)
+        if not inside:
+            sources.setdefault((giver, unit), []).append(number)
+        # One record pays for several paybacks: count its money once.
+        if record not in seen:
+            seen.add(record)
+            totals, key = (own, (giver, person)) if inside else (other, (giver, unit))
+            totals[key] = totals.get(key, 0) + s['supplied_cents']
+    return other, own, sources
 
 
 def trip_payback_lines(entries, names: dict, families: dict, currency: str, settlements=(), *, html=False) -> list[str]:
@@ -900,6 +949,8 @@ def trip_payback_lines(entries, names: dict, families: dict, currency: str, sett
     bills = {e.get('transaction_id'): e for e in entries}
     lines = []
     behalf, _ = behalf_totals(entries, families, settlements, currency)
+    for key, cents in supplied_totals(families, settlements, currency)[0].items():
+        behalf[key] = behalf.get(key, 0) + cents
     text = esc if html else str
     strong = bold if html else str
     for s, (row_amounts, old_amounts) in zip(settlements, history):
@@ -914,6 +965,8 @@ def trip_payback_lines(entries, names: dict, families: dict, currency: str, sett
         handed = (f" (as {format_money(s['paid_cents'], s['paid_currency'])})"
                   if s.get('paid_currency', currency) != currency else '')
         when = f", {_day_month(s['date'])}" if s.get('date') else ''
+        if s.get('supplied_payment_id'):
+            when += f", with {unit_name(('person', s['supplied_by_id']), names)}'s money"
         payment = f"{giver} paid {receiver} {format_money(s['cents'], currency)}"
         lines.append(f"• {strong(payment)}{text(note + handed + when)}")
         details = []

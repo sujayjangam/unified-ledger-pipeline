@@ -697,8 +697,10 @@ def test_read_shape_order_and_failure(monkeypatch):
     assert ledger_queries.get_trip_settlements(7) == [dict(row, bills=[])]
     sql, params = conn.execute.call_args_list[0].args
     assert 'for_participant_id AS for_id' in str(sql)
-    assert 'note, fx_rate' in str(sql)
-    assert 'ORDER BY date, created_at, id' in str(sql) and params == {'trip_id': 7}
+    assert 's.note, s.fx_rate' in str(sql)
+    # A LEFT JOIN: a payback with no supplied money must still be read (#200).
+    assert 'LEFT JOIN supplied_payments m ON m.id = s.supplied_payment_id' in str(sql)
+    assert 'ORDER BY s.date, s.created_at, s.id' in str(sql) and params == {'trip_id': 7}
     conn.execute.side_effect = RuntimeError('offline')
     assert ledger_queries.get_trip_settlements(7) is None
 
@@ -888,3 +890,47 @@ async def test_concurrent_confirms_send_the_newest_report_last(flow, monkeypatch
     assert sent == ['after 1 saved', 'after 2 saved']
     flow.bot.delete_message.assert_not_awaited()
     assert {40, 41} <= set(flow.user_data['bals_reports'])
+
+
+SUPPLIED = dict(trip_id=7, supplied_by_id=2, for_id=3, to_id=1, cents=1200, currency='SGD',
+                date=date(2026, 11, 17), idempotency_key='fictional-key', entered_by_participant_id=1)
+
+
+@pytest.mark.parametrize('already_saved', [False, True])
+def test_supplied_payment_is_saved_once_and_returns_its_id(already_saved):
+    """#200: a retry gets the first save's id back, so its paybacks link to the same record."""
+    conn, insert, lookup = MagicMock(), MagicMock(), MagicMock()
+    insert.scalar_one_or_none.return_value = None if already_saved else 42
+    lookup.scalar_one.return_value = 42
+    conn.execute.side_effect = [insert, lookup]
+    assert settlements.add_supplied_payment(**SUPPLIED, conn=conn) == 42
+    sql, params = conn.execute.call_args_list[0].args
+    assert 'ON CONFLICT (idempotency_key) DO NOTHING RETURNING id' in str(sql)
+    assert params == SUPPLIED
+    assert conn.execute.call_count == (2 if already_saved else 1)
+    conn.commit.assert_not_called()  # The card's one transaction is the caller's to commit.
+
+
+@pytest.mark.parametrize('changes', [dict(cents=0), dict(cents=12.0), dict(supplied_by_id=3), dict(supplied_by_id=1)])
+def test_supplied_payment_validates_before_writing(changes):
+    conn = MagicMock()
+    with pytest.raises(ValueError):
+        settlements.add_supplied_payment(**{**SUPPLIED, **changes}, conn=conn)
+    conn.execute.assert_not_called()
+
+
+def test_payback_stores_its_supplied_link(monkeypatch):
+    manager = MagicMock()
+    conn = manager.__enter__.return_value
+    conn.execute.return_value.rowcount = 1
+    monkeypatch.setattr(settlements, 'get_connection', lambda: manager)
+    settlements.add_settlement(**write_args(supplied_payment_id=42))
+    sql, params = conn.execute.call_args.args
+    assert ':supplied_payment_id' in str(sql) and params['supplied_payment_id'] == 42
+    conn.commit.assert_called_once_with()
+    # On a caller's connection, the caller commits.
+    shared = MagicMock()
+    shared.execute.return_value.rowcount = 1
+    assert settlements.add_settlement(**write_args(), conn=shared)
+    shared.execute.assert_called_once()
+    shared.commit.assert_not_called()

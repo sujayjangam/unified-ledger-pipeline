@@ -43,6 +43,18 @@ branch. A full "Mark paid" on each of the 17 live normal lines gave the same scr
 as rowless on 16; on the 17th, rowless left 23.07 of a 540.35 line and moved three others,
 while the rows cleared it and left every other line as it was.
 
+## Amended 2027-01-01: one pool of shares per "All in SGD" screen ([#202](https://github.com/sujayjangam/unified-ledger-pipeline/issues/202))
+
+- One "All in SGD" Confirm saves several paybacks, and each worked out its bills from every open
+  share. One reaching a share through a shortcut and another reaching it directly ticked it
+  twice, so a bill that was paid stayed open. Amounts were always right.
+- All payments on the screen now draw from one pool (`share_pool`): a share taken by one is gone
+  for the next. One that can't be fully matched puts back what it took and saves no rows, as
+  before. SGD payments pick first, then each other currency in turn.
+
+Evidence: paying two real trips' lines in random orders, 39 of 189 and 63 of 353 cards ticked a
+share twice before; none of 133 and 273 after.
+
 ## Rejected
 
 - **A settled flag on each bill:** a bill has one share per person, and a stored copy of what

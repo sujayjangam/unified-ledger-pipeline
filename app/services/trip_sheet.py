@@ -13,8 +13,8 @@ from sqlalchemy import text
 from app.add_expense import format_cents, format_money
 from app.database import get_read_connection
 from app.services.balances import (
-    balance_currencies, behalf_totals, debts_before_simplifying, open_bill_shares, trip_payments,
-    unit_name, unit_of,
+    balance_currencies, behalf_totals, debts_before_simplifying, open_bill_shares,
+    supplied_totals, trip_payments, unit_name, unit_of,
 )
 from app.services.ledger_queries import (
     get_trip_settlements, get_trip_split_entries, get_trip_unsplit_entries,
@@ -163,8 +163,8 @@ def payback_rows(trip_name, entries, settlements, families, names, now, unsplit=
 
     The first table is for people who don't read the detail: when someone paid another
     family's trip debts, the bot counts those debts as cleared and never asks for the money
-    again, so the family has to pay that person back directly. Its amounts are behalf_totals,
-    the same figures as the Summary tab and /trip_bals. Help inside a family is left out.
+    again, so the family has to pay that person back directly. Its amounts are behalf_totals
+    plus supplied_totals, the same figures as the Summary tab and /trip_bals. Help inside a family is left out.
 
     One line per row and no multi-line cells, so a sheet filter works on any column. The #
     column groups a payback's rows. Payback amount is the part of the payback on that row,
@@ -192,9 +192,13 @@ def payback_rows(trip_name, entries, settlements, families, names, now, unsplit=
          "cleared, so it won't ask for this money anywhere else: pay the person back directly."],
     ]
     owed_back = []
-    for currency in sorted({s["currency"] for s in settlements}):
+    for currency in balance_currencies((), settlements, ()):
         sources = {}
         behalf, _ = behalf_totals(entries, families, settlements, currency, sources)
+        supplied, _, supplied_in = supplied_totals(families, settlements, currency)
+        for key, cents in supplied.items():
+            behalf[key] = behalf.get(key, 0) + cents
+            sources[key] = sorted({*sources.get(key, ()), *supplied_in[key]})
         for (giver, unit), cents in behalf.items():
             family = name_of(unit[1]) if unit[0] == "person" else unit_name(unit, names)
             owed_back.append((family, name_of(giver), cents, currency,
@@ -278,6 +282,10 @@ def summary_rows(trip_name, entries, settlements, families, names, now) -> list[
         rows.extend([[currency], ['Paybacks done', len(done), _number(sum(done))],
                      ['Still to settle', len(remaining), _number(sum(remaining))], []])
         other, own = behalf_totals(entries, families, settlements, currency)
+        supplied, supplied_own, _ = supplied_totals(families, settlements, currency)
+        for totals, extra in ((other, supplied), (own, supplied_own)):
+            for key, cents in extra.items():
+                totals[key] = totals.get(key, 0) + cents
         sections = [
             ('Paid on behalf of another family', [(name_of(g), for_name(u), c) for (g, u), c in other.items()]),
             ('Paid within own family', [(name_of(g), name_of(p), c) for (g, p), c in own.items()]),
