@@ -297,7 +297,9 @@ Env vars (`.env.example` shows the format):
   rules and saves one ordinary payback per part with `add_settlement` (paid in SGD, the stored
   rate, `needs_statement_check` false), each to its own payment's receiver; a netted part is
   saved from the line's receiver and a shortcut's pass-on piece from its middle person
-  (`Part.giver`); a payment cut over several cards gets disjoint bill paths (`_sgd_paths`). Each
+  (`Part.giver`); a payment cut over several cards gets disjoint bill paths (`_sgd_paths`), and
+  every payment on the screen draws its bills from one `share_pool`, so no share is ticked twice
+  (#202): never call `line_parts` there without the pool. Each
   part's key is made when the card opens, the whole card is saved in one transaction
   (`_save_sgd_parts`), so a failed Confirm saves nothing and a retry never saves twice, and
   the payer can't change after saving starts. A family

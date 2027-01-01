@@ -241,7 +241,17 @@ class LinePart:
     hops: tuple
 
 
-def line_parts(entries, families, settlements, currency, owing_unit, creditor):
+def share_pool(entries, families, settlements) -> tuple[dict, dict]:
+    """The debts and open shares that several line_parts calls draw from together (#202).
+
+    Payments saved by one Confirm each pick their own bills. Picking from one pool, a share
+    taken by one is gone for the next, so no two paybacks tick the same share.
+    """
+    debts, _, shares = _fold_debts(tuple(entries), families, settlements)
+    return debts, shares
+
+
+def line_parts(entries, families, settlements, currency, owing_unit, creditor, pool=None):
     """Describe the bills behind one /trip_bals line, or None to save the payback rowless.
 
     Every line gets its bills, a normal one too (#188, ADR-0064): a direct piece is one hop,
@@ -252,16 +262,19 @@ def line_parts(entries, families, settlements, currency, owing_unit, creditor):
     except where simplifying moved part of a member's debt: the rows clear the line as
     shown, in full, where rowless would follow the raw debts and leave a remainder on it.
     None only when there is no line, or a hop has no bill behind it.
+
+    `pool` (share_pool) is shared with the other payments saved alongside this one: the shares
+    used here are taken out of it. Without one, this payment stands alone.
     """
     entries = tuple(entries)
-    debts, _, shares = _fold_debts(entries, families, settlements)
+    debts, shares = pool if pool is not None else share_pool(entries, families, settlements)
     pieces = _debt_pieces(debts.get(currency, {}), families)
     selected = [piece for (u, c), edge_parts in pieces.items()
                 if c == creditor and debtor_unit(u, c, families) == owing_unit
                 for piece in edge_parts]
     if not selected:
         return None
-    parts = []
+    parts, taken = [], []
     for path, cents in selected:
         hops = []
         for a, b in zip(path, path[1:]):
@@ -273,12 +286,16 @@ def line_parts(entries, families, settlements, currency, owing_unit, creditor):
                 used = min(left, shares.get(key, 0))
                 if used:
                     rows.append((key[0], a, b, used))
+                    taken.append((key, used))
                     shares[key] -= used
                     left -= used
                 if not left:
                     break
             if left:
-                # An owed-back overpayment has no bill: keep the rowless behaviour.
+                # An owed-back overpayment has no bill: keep the rowless behaviour, and put
+                # back what this payment took, so it can't starve the pool's other payments.
+                for key, used in taken:
+                    shares[key] += used
                 return None
             hops.append(tuple(rows))
         parts.append(LinePart(path[0], cents, tuple(hops)))

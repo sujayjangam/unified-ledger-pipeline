@@ -48,7 +48,9 @@ fast, so feature work pauses here:
 5. *(Built 2027-01-01, on a branch, another exception to the pause: it blocked settling the Sydney
    trip.)* Anyone on the trip can supply the money for a family's "All in SGD" line
    ([#200](https://github.com/sujayjangam/unified-ledger-pipeline/issues/200)). Needs migration
-   `0014_supplied_payments` on production before the merge.
+   `0014_supplied_payments` on production before the merge. The same branch stops two paybacks
+   on one card ticking the same bill share
+   ([#202](https://github.com/sujayjangam/unified-ledger-pipeline/issues/202)).
 6. *(Option, not planned.)* A Telegram Mini App next to the chat for form-heavy screens: trip
    setup, the date picker, balances, the dashboard. It keeps Telegram's identity (the server
    checks Telegram's signed `initData`), so there's no login of our own. Logging stays in chat.

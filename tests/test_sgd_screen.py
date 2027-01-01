@@ -10,7 +10,9 @@ import pytest
 
 import app.bot_core as bot
 from app.add_expense import dollars_to_cents
-from app.services.balances import behalf_totals, supplied_totals, trip_payments
+from app.services.balances import (
+    behalf_totals, open_bill_shares, payment_rows, supplied_totals, trip_payments,
+)
 from app.services.trips import Trip
 from test_bot_core import ALICE, _context, _update
 from test_trip_bals import _buttons, _tap
@@ -350,7 +352,7 @@ async def test_card_keeps_shortcut_rows_for_confirm(sgd, directory, monkeypatch)
     from app.services.balances import LinePart
 
     paths = (LinePart(1, 20000, ((('old', 1, 2, 20000),), (('new', 2, 3, 20000),))),)
-    monkeypatch.setattr(bot, 'line_parts', lambda e, f, s, c, u, p: paths if c == 'IDR' else None)
+    monkeypatch.setattr(bot, 'line_parts', lambda e, f, s, c, u, p, pool: paths if c == 'IDR' else None)
     _, card = await open_card(directory)
     bot._save_sgd_parts(card)
     assert bot.add_settlement.call_args_list[0].kwargs['bills'] == [
@@ -558,3 +560,52 @@ async def test_family_payer_and_even_line_supply_nothing(sgd, directory):
     await bot.handle_sgd_button(update, context)
     assert [p.id for p in context.user_data['pending_settlements'][20]['people']] == [1, 2]
 
+
+
+def assert_no_share_claimed_twice(entries, card_parts):
+    """Every payback's rows together never claim more of a share than is open on it (#202)."""
+    opened = open_bill_shares(entries, dict(TRIP.families))
+    claimed = {}
+    for item in card_parts:
+        for row in payment_rows(item['line_parts'], item['members'][0], item['part'].cents_in_currency):
+            key = (row['transaction_id'], row['for_id'])
+            claimed[key] = claimed.get(key, 0) + row['cents']
+    assert {k: (v, opened[k]) for k, v in claimed.items() if v > opened[k]} == {}
+
+
+# Carol owes Alice and Bob, and Bob owes Alice, so Carol's SGD line to Alice covers 20.00 of
+# what Carol owes Bob: it ticks Bob's dinner. Her own line to Bob must then tick the taxi.
+SHARED_BILLS = [
+    dict(transaction_id='lunch', date=DAY, currency='SGD', paid_by=1, splits={3: 1000}),
+    dict(transaction_id='dinner', date=DAY, currency='SGD', paid_by=2, splits={3: 2000}),
+    dict(transaction_id='taxi', date=DAY, currency='SGD', paid_by=2, splits={3: 3000}),
+    dict(transaction_id='hotel', date=DAY, currency='SGD', paid_by=1, splits={2: 2000})]
+
+
+async def test_paybacks_on_one_card_never_tick_the_same_share(sgd, directory):
+    """#202: Bob also owes Alice IDR, so Carol's line to Bob folds into her line to Alice and
+    one Confirm saves both paybacks. Every bill ends up paid, none of them twice."""
+    sgd[0][:] = SHARED_BILLS + [
+        dict(transaction_id='villa', date=DAY, currency='IDR', paid_by=1, splits={2: 300000})]
+    context = context_for(directory)
+    update, _ = tap('sgd:new:7:1:6000')
+    await bot.handle_sgd_button(update, context)
+    card = context.user_data['pending_settlements'][20]
+    assert_no_share_claimed_twice(sgd[0], card['parts'])
+    bot._save_sgd_parts(dict(card, from_id=3))
+    rows = save_as_rows(directory)
+    assert trip_payments(sgd[0], dict(TRIP.families), rows) == []
+    assert not any(open_bill_shares(sgd[0], dict(TRIP.families), rows).values())
+
+
+async def test_two_cards_on_one_screen_never_tick_the_same_share(sgd, directory):
+    """#202: the same bills with no IDR stay two lines, so two cards. Opened from one report,
+    they tick different shares whichever is confirmed first."""
+    sgd[0][:] = SHARED_BILLS
+    parts = []
+    for data in ('sgd:new:7:1:3000', 'sgd:new:7:2:3000'):
+        context = context_for(directory)
+        update, _ = tap(data)
+        await bot.handle_sgd_button(update, context)
+        parts.extend(context.user_data['pending_settlements'][20]['parts'])
+    assert_no_share_claimed_twice(sgd[0], parts)

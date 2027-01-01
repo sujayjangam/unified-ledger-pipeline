@@ -1042,3 +1042,23 @@ def test_rows_stay_on_their_bills_when_a_later_bill_comes():
     # against it (the sheet shows that pair as an offset); the tickets stay open.
     assert open_bill_shares(later, families, paid) == {
         ('taxi', 1): 15, ('dinner2', 3): 15, ('tickets', 3): 5, ('tickets', 4): 5}
+
+
+def test_line_parts_share_one_pool_and_put_back_what_an_unmatched_payment_took():
+    """#202: payments saved together never tick the same share, and one that can't be fully
+    matched to bills leaves the pool as it found it."""
+    # Carol (3) owes Alice (1) 10 and Bob (2) 50; Bob owes Alice 20, so Carol pays Alice 30.
+    entries = [bill('lunch', 1, {3: 1000}), bill('dinner', 2, {3: 2000}), bill('taxi', 2, {3: 3000}),
+               bill('hotel', 1, {2: 2000})]
+    pool = balances.share_pool(entries, {}, [])
+    parts = [part for creditor in (1, 2)
+             for part in balances.line_parts(entries, {}, [], 'SGD', ('person', 3), creditor, pool)]
+    claimed = [(row[0], row[1], row[3]) for part in parts for hop in part.hops for row in hop]
+    assert sorted(claimed) == [('dinner', 3, 2000), ('hotel', 2, 2000), ('lunch', 3, 1000), ('taxi', 3, 3000)]
+    assert not any(pool[1].values())
+    # Bob's 20 to Alice is now money owed back after an overpayment, with no bill behind it.
+    paid = [dict(from_id=1, to_id=2, cents=2000, currency='SGD')]
+    pool = balances.share_pool(entries[:3], {}, paid)
+    before = dict(pool[1])
+    assert balances.line_parts(entries[:3], {}, paid, 'SGD', ('person', 3), 1, pool) is None
+    assert pool[1] == before

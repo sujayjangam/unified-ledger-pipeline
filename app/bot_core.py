@@ -46,7 +46,8 @@ from app.services.trips import (
     member_trip, banner_message_id, set_banner_message_id, format_trip_dates,
 )
 from app.services.balances import (
-    trip_balance_lines, trip_payments, unit_of, open_bill_shares, line_parts, payment_rows,
+    trip_balance_lines, trip_payments, unit_of, open_bill_shares, line_parts, share_pool,
+    payment_rows,
     balance_currencies, default_balance_currency, trip_payment_lines, trip_payback_lines, payment_button_label,
     payment_display,
     unit_name, unit_balances, NO_PAYER_LINE,
@@ -2577,20 +2578,30 @@ def _sgd_paths(lines, entries, families, paid, member_ids):
     piece). Reusing its full paths on each card would clear the first bill twice, so each
     piece gets a disjoint portion. Pieces someone else hands on go first, with that
     person's own shares first, so a middle person's own debt is the one cleared.
+
+    Different payments can want the same share too: one reaching it through a shortcut, the
+    other directly. They all draw from one pool, so a share is ticked once (#202).
     """
     used = {}
     for line in lines:
         for part in line.parts:
             used[part.number] = used.get(part.number, 0) + 1
     remaining, result = {}, {}
-    order = sorted(((i, j) for i, line in enumerate(lines) for j in range(len(line.parts))),
-                   key=lambda ij: (lines[ij[0]].parts[ij[1]].giver is None, ij))
+    pool = share_pool(entries, families, paid)
+
+    def turn(ij):
+        # One currency at a time, SGD first since that is what's handed over. A payment only
+        # ticks bills in its own currency, so this sets the order, never an amount.
+        part = lines[ij[0]].parts[ij[1]]
+        return part.currency != 'SGD', part.currency, part.giver is None, ij
+
+    order = sorted(((i, j) for i, line in enumerate(lines) for j in range(len(line.parts))), key=turn)
     for i, j in order:
         part = lines[i].parts[j]
         unit = part.payment.from_unit
         if part.number not in remaining:
             remaining[part.number] = line_parts(entries, families, paid, part.currency,
-                                                 unit, part.payment.to_unit[1])
+                                                 unit, part.payment.to_unit[1], pool)
         paths = remaining[part.number]
         if paths is None or used[part.number] == 1:
             result[(i, j)] = paths
