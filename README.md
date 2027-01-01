@@ -198,7 +198,9 @@ the options turned down, and what it cost. The ones that shaped the system most:
   currency converted at the trip's rate and added up, with debts both ways between two families
   netted. The rate is the ECB rate on the trip's last day until someone types the rate the group
   really used (✏️). A ✅ button per line opens a card showing each currency's part; Confirm saves
-  one payback per currency, paid in SGD, so every currency's own screen reaches zero
+  one payback per currency, paid in SGD, so every currency's own screen reaches zero. If someone
+  outside the family hands the money over, pick them under "Who paid": the family's line clears,
+  and the sheet's `Paybacks` tab shows what the family owes them
   (amendments to ADR-0051, ADR-0053 and ADR-0056).
 - Settling up by message: a message starting "settle" ("Settle Carol paid 381 for saree
   pleating") is read in Python, never by the model, and shows a card of the bills it pays off,

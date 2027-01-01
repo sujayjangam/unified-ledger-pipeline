@@ -223,6 +223,9 @@ trip debt; the paid side records what changed hands, with no exchange-rate looku
   same-currency payback and every row from before ADR-0053 ships.
 - **needs_statement_check**: BOOLEAN, NOT NULL, `DEFAULT false`; true for a two-currency
   payback until its bill's real rate is checked against the card statement
+- **supplied_payment_id**: BIGINT, nullable, FK → `supplied_payments.id`; whose money paid this,
+  when it wasn't the owing family's (#200). NULL on every other payback. Added by
+  `0014_supplied_payments`; no balance reads it.
 
 Overpayments are allowed: the excess is owed back to the person who paid. The writer checks
 positive money, different people and equal same-currency amounts before connecting. Retries
@@ -251,6 +254,26 @@ share owed to the payback's receiver, on a bill in `clears_currency`, and never 
 still open on that share. The rows add up to at most `clears_cents`; the rest is
 an overpayment. They are written in the same database transaction as the payback, only when
 the payback row was really inserted.
+
+## supplied_payments (revision `0014_supplied_payments`)
+
+Money someone outside the owing family handed over for its "All in SGD" line (ADR-0051, amended
+2027-01-01). The paybacks are saved as the family paying; this says whom the family pays back
+outside the bot. One row per card, linked from each payback it paid for, and written in the same
+database transaction.
+
+- **id**: BIGINT GENERATED ALWAYS AS IDENTITY, primary key
+- **trip_id**: BIGINT, NOT NULL, FK → `trips.id`
+- **supplied_by_participant_id**: BIGINT, NOT NULL, FK → `participants.id`; whose money it was
+- **for_participant_id**: BIGINT, NOT NULL, FK → `participants.id`; a member of the owing family,
+  the one its paybacks are saved from (`ck_supplied_payments_not_self`)
+- **to_participant_id**: BIGINT, NOT NULL, FK → `participants.id`; who received it
+  (`ck_supplied_payments_not_receiver`)
+- **cents**: BIGINT, NOT NULL, positive (`ck_supplied_payments_positive`); the line's net amount
+- **currency**: TEXT, NOT NULL (`SGD` for now)
+- **date**: DATE, NOT NULL; **created_at**: TIMESTAMPTZ, NOT NULL, `DEFAULT now()`
+- **entered_by_participant_id**: BIGINT, nullable, FK → `participants.id`
+- **idempotency_key**: TEXT, NOT NULL, UNIQUE (`uq_supplied_payments_idempotency_key`)
 
 ## Business date vs. write time
 

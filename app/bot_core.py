@@ -52,7 +52,8 @@ from app.services.balances import (
     unit_name, unit_balances, NO_PAYER_LINE,
 )
 from app.services.settlements import (
-    add_settlement, is_overpayment, settlement_card_text, change_settlement_amount, parse_settlement_amount,
+    add_settlement, add_supplied_payment, is_overpayment, settlement_card_text, change_settlement_amount,
+    parse_settlement_amount,
     payback_default_note,
 )
 from app.services.settle import Bill, SettleChoices, SettleRefused, is_settle, read_settle
@@ -2488,7 +2489,14 @@ def _sgd_card_text(card):
             amount = f'{amount} that {debt}'
         lines.append(esc(amount))
     lines.extend(esc(note) for note in _sgd_shortcut_notes(line, names))
-    lines.append('Paid by: ' + esc(names.get(card['from_id'], 'Choose who paid')))
+    paid_by = names.get(card['from_id'], 'Choose who paid')
+    if card.get('for_id') is not None:
+        # Someone outside the owing family supplied the money (#200).
+        owing = unit_name(line.from_unit, names)
+        lines.append(esc(f'Paid by: {paid_by}, for {owing}'))
+        lines.append(esc(f'{owing} owes {paid_by} {format_money(line.sgd_cents, "SGD")}, settled outside the bot.'))
+    else:
+        lines.append('Paid by: ' + esc(paid_by))
     return '\n'.join(lines)
 
 
@@ -2531,11 +2539,12 @@ async def _new_sgd_settlement(update, context):
                                       if p.giver is None and not p.reverse}
         payer = line.from_unit[1] if line.from_unit[0] == 'person' else sender.id if sender.id in members else None
         payer = None if payer in paid_to else payer
-        # A netted card hands money back to the owing family (the receiver repays their
-        # smaller debt). Paid by an outsider, that would record the outsider handing over the
-        # gross amount and a relative receiving money they never got (Codex review, #171),
-        # so such a card is paid only from inside the owing family.
-        insiders_only = any(p.payment.to_unit[1] in members for p in line.parts)
+        insiders = tuple(pid for pid in members if pid not in paid_to)
+        # Anyone else but the receiver can supply the money (#200). The paybacks are still saved
+        # from the owing family, so an outsider owed money on this card never pays themselves,
+        # and a netted card needs no special case. An even line has no money to supply.
+        outsiders = (tuple(pid for pid in trip.member_ids if pid not in members and pid != line.to_person)
+                     if insiders and line.sgd_cents > 0 else ())
         all_paths = _sgd_paths(lines, entries, families, paid, trip.member_ids)
         parts = []
         for j, part in enumerate(line.parts):
@@ -2549,9 +2558,9 @@ async def _new_sgd_settlement(update, context):
                     from_id=payer, to_id=line.to_person, for_id=None, debtor_member_ids=members,
                     family=line.from_unit[1] if line.from_unit[0] == 'family' else None,
                     date=get_sgt_now().date(), entered_by_participant_id=sender.id,
-                    people=tuple(sorted((p for p in directory.participants
-                                         if p.id in trip.member_ids and p.id not in paid_to
-                                         and (p.id in members or not insiders_only)),
+                    # Whose name the paybacks carry when an outsider supplies the money.
+                    payer_for_family=min(insiders, default=None), supplied_key=str(uuid.uuid4()),
+                    people=tuple(sorted((p for p in directory.participants if p.id in insiders + outsiders),
                                         key=lambda p: (p.id not in members, p.display_name.lower(), p.id))))
     except Exception as exc:
         await query.answer(str(exc) if isinstance(exc, _SettlementUnavailable) else BALS_ERROR)
@@ -2594,20 +2603,46 @@ def _sgd_paths(lines, entries, families, paid, member_ids):
 
 
 def _save_sgd_parts(card):
-    """Retry the same immutable parts in order; already inserted keys are harmless."""
+    """Save the whole card in one transaction, so a failed Confirm leaves nothing half saved.
+
+    The keys made when the card opened still matter: if the commit worked but its answer was
+    lost, a retry inserts nothing twice.
+    """
+    with get_connection() as conn:
+        _write_sgd_parts(card, conn)
+        conn.commit()
+
+
+def _write_sgd_parts(card, conn):
+    """Write the card's immutable parts in order; already inserted keys are harmless.
+
+    With an outside payer (for_id set, #200) the paybacks are the owing family's own, exactly
+    as if a member had paid, plus one record of who supplied the card's net amount.
+    """
+    payer, supplied = card['from_id'], {}
+    if card['for_id'] is not None:
+        payer = card['for_id']
+        supplied = dict(supplied_payment_id=add_supplied_payment(
+            trip_id=card['trip_id'], supplied_by_id=card['from_id'], for_id=payer, to_id=card['to_id'],
+            cents=card['line'].sgd_cents, currency='SGD', date=card['date'],
+            entered_by_participant_id=card['entered_by_participant_id'],
+            idempotency_key=card['supplied_key'], conn=conn))
     for item in card['parts']:
         part = item['part']
         # Each part is a payback of its own payment, to that payment's receiver: the card's
         # payer hands most over; a reverse part comes from the line's receiver, and a
         # shortcut's pass-on piece from its middle person (Part.giver).
         giver = (part.giver if part.giver is not None else
-                 card['to_id'] if part.reverse else card['from_id'])
+                 card['to_id'] if part.reverse else payer)
+        # Only the card payer's own parts used the supplied money, never what others pass on.
+        link = supplied if part.giver is None and not part.reverse else {}
         receiver = part.payment.to_unit[1]
         beneficiary = None if giver in item['members'] else min(item['members'])
         unit = part.payment.from_unit
         note_card = dict(card, from_id=giver, for_id=beneficiary,
                          family=unit[1] if unit[0] == 'family' else None)
-        note = payback_default_note(note_card) + ' · all in SGD'
+        # A supplied part's note names who handed the money over: "Carol (for Tan family)".
+        note = payback_default_note(card if link else note_card) + ' · all in SGD'
         fx = {}
         if part.currency != 'SGD':
             row = card['rates'][part.currency]
@@ -2620,7 +2655,8 @@ def _save_sgd_parts(card):
                        entered_by_participant_id=card['entered_by_participant_id'],
                        idempotency_key=item['idempotency_key'], note=note, needs_statement_check=False,
                        **({'bills': payment_rows(item['line_parts'], beneficiary or giver,
-                                                part.cents_in_currency)} if item['line_parts'] else {}), **fx)
+                                                part.cents_in_currency)} if item['line_parts'] else {}),
+                       **fx, **link, conn=conn)
 
 
 async def handle_sgd_button(update, context):
@@ -2697,7 +2733,7 @@ async def _sgd_tap(query, context):
             await query.answer('Choose someone from this trip.')
             return
         changed['from_id'] = int(value)
-        changed['for_id'] = None if int(value) in card['debtor_member_ids'] else min(card['debtor_member_ids'])
+        changed['for_id'] = None if int(value) in card['debtor_member_ids'] else card['payer_for_family']
     elif action not in ('who', 'back'):
         await query.answer(SETTLE_GONE)
         return

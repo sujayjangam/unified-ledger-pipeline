@@ -9,6 +9,8 @@ from app.services.tg_html import to_plain, visible_len
 import pytest
 
 import app.bot_core as bot
+from app.add_expense import dollars_to_cents
+from app.services.balances import behalf_totals, supplied_totals, trip_payments
 from app.services.trips import Trip
 from test_bot_core import ALICE, _context, _update
 from test_trip_bals import _buttons, _tap
@@ -34,6 +36,9 @@ def sgd(monkeypatch, directory):
     monkeypatch.setattr(bot, 'reference_rate', AsyncMock(return_value=None))
     monkeypatch.setattr(bot, 'upsert_trip_rate', MagicMock(return_value=True))
     monkeypatch.setattr(bot, 'add_settlement', MagicMock(return_value=True))
+    # Ids from 90, one per record, like the database's identity column.
+    monkeypatch.setattr(bot, 'add_supplied_payment', MagicMock(return_value=90))
+    monkeypatch.setattr(bot, 'get_connection', MagicMock())
     monkeypatch.setattr(bot, '_refresh_saved_trip_sheet', AsyncMock())
     monkeypatch.setattr(bot, 'extract_transactions', AsyncMock(side_effect=AssertionError('No model')))
     return entries, rates
@@ -55,6 +60,12 @@ def tap(data):
     query.message.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=20))
     query.edit_message_reply_markup = AsyncMock()
     return update, query
+
+
+def tap_card(data):
+    update, query = tap(data)
+    query.message.message_id = 20
+    return update
 
 
 def rate_reply(context, text, currency='IDR', trip=TRIP):
@@ -299,7 +310,9 @@ async def test_payer_redraw_copy_and_on_behalf(sgd, directory):
     assert changed['from_id'] == 3 and changed['for_id'] == 1
     bot._save_sgd_parts(changed)
     saved = bot.add_settlement.call_args.kwargs
-    assert saved['from_id'] == 3 and saved['to_id'] == 2 and saved['for_id'] == 1
+    # #200: saved as Alice paying Bob, with Carol recorded as supplying the money.
+    assert saved['from_id'] == 1 and saved['to_id'] == 2 and saved['for_id'] is None
+    assert saved['supplied_payment_id'] == 90
     assert saved['note'].startswith('Carol (for Alice) · all in SGD')
 
 
@@ -396,8 +409,9 @@ async def test_shortcut_line_shows_tip_and_saves_each_debt_from_its_own_giver(sg
     card_text = query.message.reply_text.await_args.args[0]
     assert 'IDR 200.00 at 1 SGD = 100 IDR → SGD 2.00 that Lee family owes Bob' in card_text
     assert 'SGD 2.00 of what Bob owes Alice, passed on by Bob' in card_text
-    # Bob is paid on this card, so he can't be its payer (Codex review): only Carol is offered.
-    assert [p.id for p in card['people']] == [3]
+    # Bob is owed money on this card, but can still supply it (#200): only Alice, who receives
+    # the line, is left out.
+    assert [p.id for p in card['people']] == [3, 2]
     card = dict(card, from_id=3)
     bot._save_sgd_parts(card)
     calls = [c.kwargs for c in bot.add_settlement.call_args_list]
@@ -435,18 +449,112 @@ async def test_moved_reverse_money_reads_as_part_of_what_is_passed_on(sgd, direc
         (3, 1, 'SGD', '10.00'), (3, 2, 'SGD', '2.00'), (2, 1, 'IDR', '4.00'), (1, 2, 'USD', '2.00')]
 
 
-async def test_netted_card_is_paid_only_from_inside_the_owing_family(sgd, directory):
-    """Codex review of #171: Carol owes Alice 10.00 and Alice owes Carol USD 2.00 (4.00), so
-    the card asks 6.00. Paid by Bob, an outsider, it would record Bob handing over 10.00 and
-    Alice receiving 4.00, so only Carol's family may pay it."""
+def save_as_rows(directory):
+    """The saved paybacks in get_trip_settlements' shape, with supplied records joined on."""
+    money = {n: c.kwargs for n, c in enumerate(bot.add_supplied_payment.call_args_list, start=90)}
+    rows = []
+    for call in bot.add_settlement.call_args_list:
+        k = call.kwargs
+        link = money.get(k.get('supplied_payment_id'))
+        rows.append(dict(from_id=k['from_id'], to_id=k['to_id'], for_id=k['for_id'], date=k['date'],
+                         cents=dollars_to_cents(k['clears_amount']), currency=k['clears_currency'],
+                         paid_cents=dollars_to_cents(k['paid_amount']), paid_currency='SGD', note=k['note'],
+                         fx_rate=k.get('fx_rate'), bills=list(k.get('bills', ())),
+                         **(dict(supplied_payment_id=k['supplied_payment_id'], supplied_by_id=link['supplied_by_id'],
+                                 supplied_for_id=link['for_id'], supplied_cents=link['cents'],
+                                 supplied_currency=link['currency']) if link else {})))
+    return rows
+
+
+async def pay_line(directory, data, payer):
+    """Open the line, pick who supplied the money, and Confirm."""
+    context = context_for(directory)
+    update, query = tap(data)
+    await bot.handle_sgd_button(update, context)
+    for action in (f'sgd:person:{payer}', 'sgd:confirm'):
+        update, query = tap(action)
+        query.message.message_id = 20
+        await bot.handle_sgd_button(update, context)
+    return context, query
+
+
+async def test_netted_card_paid_by_an_outsider(sgd, directory):
+    """#200: Carol owes Alice 10.00 and Alice owes Carol USD 2.00 (4.00), so the card asks 6.00.
+    Bob hands Alice the 6.00. The paybacks are Carol's own, and Bob is owed 6.00, never 10.00."""
     sgd[0][:] = [dict(transaction_id='a', date=DAY, currency='SGD', paid_by=1, splits={3: 1000}),
                  dict(transaction_id='b', date=DAY, currency='USD', paid_by=3, splits={1: 200})]
     context = context_for(directory)
     update, query = tap('sgd:new:7:1:600')
     await bot.handle_sgd_button(update, context)
-    card = context.user_data['pending_settlements'][20]
-    assert [p.id for p in card['people']] == [3]
+    assert [p.id for p in context.user_data['pending_settlements'][20]['people']] == [3, 2]
     update, query = tap('sgd:person:2')
     query.message.message_id = 20
     await bot.handle_sgd_button(update, context)
-    assert context.user_data['pending_settlements'][20]['from_id'] is None
+    assert query.edit_message_text.await_args.args[0].splitlines()[-2:] == [
+        'Paid by: Bob, for Lee family',
+        'Lee family owes Bob SGD 6.00, settled outside the bot.']
+    update, query = tap('sgd:confirm')
+    query.message.message_id = 20
+    await bot.handle_sgd_button(update, context)
+    money = bot.add_supplied_payment.call_args.kwargs
+    assert (money['supplied_by_id'], money['for_id'], money['to_id'], money['cents'], money['currency'],
+            money['trip_id']) == (2, 3, 1, 600, 'SGD', 7)
+    rows = save_as_rows(directory)
+    assert [(r['from_id'], r['to_id'], r['for_id'], r['cents'], r['currency'], r.get('supplied_payment_id'))
+            for r in rows] == [(3, 1, None, 1000, 'SGD', 90), (1, 3, None, 200, 'USD', None)]
+    assert rows[0]['note'] == 'Bob (for Lee family) · all in SGD'
+    assert rows[1]['note'].startswith('Alice · all in SGD at ')
+    # Every currency is settled, and the only help recorded is the net 6.00.
+    families = dict(TRIP.families)
+    assert trip_payments(sgd[0], families, rows) == []
+    assert supplied_totals(families, rows, 'SGD') == ({(2, ('family', 'Lee')): 600}, {}, {(2, ('family', 'Lee')): [1]})
+    assert all(behalf_totals(sgd[0], families, rows, c) == ({}, {}) for c in ('SGD', 'USD'))
+
+
+async def test_middle_person_can_supply_a_shortened_line(sgd, directory):
+    """#200, the Sydney case: the Lees owe Bob money too, and that is folded into their line to
+    Alice. Bob supplies all of it: the whole line clears, nothing stays open to Bob, and the
+    Lees owe Bob the full 12.00 outside the bot. Bob is never saved as paying Bob."""
+    sgd[0][:] = [dict(transaction_id='a', date=DAY, currency='SGD', paid_by=1, splits={3: 1000, 2: 200}),
+                 dict(transaction_id='b', date=DAY, currency='IDR', paid_by=2, splits={3: 20000})]
+    await pay_line(directory, 'sgd:new:7:1:1200', 2)
+    rows = save_as_rows(directory)
+    assert [(r['from_id'], r['to_id'], r['currency'], r['cents'], r.get('supplied_payment_id')) for r in rows] == [
+        (3, 1, 'SGD', 1000, 90), (3, 2, 'IDR', 20000, 90), (2, 1, 'SGD', 200, None)]
+    families = dict(TRIP.families)
+    assert trip_payments(sgd[0], families, rows) == []
+    assert supplied_totals(families, rows, 'SGD')[0] == {(2, ('family', 'Lee')): 1200}
+
+
+async def test_supplied_money_retry_reuses_its_key_and_only_offered_payers_count(sgd, directory):
+    """A failed Confirm sends the same supplied record again; the receiver is never a payer."""
+    sgd[0][:] = [dict(transaction_id='a', date=DAY, currency='SGD', paid_by=1, splits={3: 1000})]
+    bot.add_settlement.side_effect = RuntimeError('offline')
+    context, query = await pay_line(directory, 'sgd:new:7:1:1000', 2)
+    assert "Couldn't save. Try Confirm again." in query.edit_message_text.await_args.args[0]
+    # One transaction for the whole card: the failure committed nothing (Codex review, #200).
+    conn = bot.get_connection.return_value.__enter__.return_value
+    conn.commit.assert_not_called()
+    bot.add_settlement.side_effect = None
+    await bot.handle_sgd_button(tap_card('sgd:confirm'), context)
+    first, second = [c.kwargs for c in bot.add_supplied_payment.call_args_list]
+    assert first == second
+    conn.commit.assert_called_once_with()
+    assert all(c.kwargs['conn'] is conn for c in bot.add_settlement.call_args_list + bot.add_supplied_payment.call_args_list)
+    bot.add_supplied_payment.reset_mock()
+    context, query = await pay_line(directory, 'sgd:new:7:1:1000', 1)
+    bot.add_supplied_payment.assert_not_called()
+
+
+async def test_family_payer_and_even_line_supply_nothing(sgd, directory):
+    """A member paying saves what it always did; an even line has no money to supply."""
+    sgd[0][:] = [dict(transaction_id='a', date=DAY, currency='SGD', paid_by=1, splits={3: 1000})]
+    await pay_line(directory, 'sgd:new:7:1:1000', 3)
+    bot.add_supplied_payment.assert_not_called()
+    assert 'supplied_payment_id' not in bot.add_settlement.call_args.kwargs
+    sgd[0][:] = [dict(currency='SGD', paid_by=3, splits={1: 100}), dict(currency='USD', paid_by=1, splits={3: 50})]
+    context = context_for(directory)
+    update, _ = tap('sgd:new:7:1:0')
+    await bot.handle_sgd_button(update, context)
+    assert [p.id for p in context.user_data['pending_settlements'][20]['people']] == [1, 2]
+

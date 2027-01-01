@@ -204,13 +204,19 @@ def get_trip_settlements(trip_id: int | None = None, *, conn=None):
         # Share one checkout per screen: each checkout costs a ping round trip to the database.
         with (nullcontext(conn) if conn is not None else get_read_connection()) as conn:
             rows = conn.execute(text('''
-                SELECT id, date, from_participant_id AS from_id, to_participant_id AS to_id,
-                       for_participant_id AS for_id,
-                       clears_cents AS cents, clears_currency AS currency, paid_cents, paid_currency,
+                SELECT s.id, s.date, s.from_participant_id AS from_id, s.to_participant_id AS to_id,
+                       s.for_participant_id AS for_id,
+                       s.clears_cents AS cents, s.clears_currency AS currency, s.paid_cents, s.paid_currency,
                        -- Display only, for the trip sheet's Paybacks tab; no balance reads them.
-                       note, fx_rate
-                FROM settlements WHERE trip_id IS NOT DISTINCT FROM :trip_id
-                ORDER BY date, created_at, id
+                       s.note, s.fx_rate,
+                       -- Who supplied the money, when it wasn't from_id's family (#200). Display
+                       -- only too: supplied_totals reads it, never a balance.
+                       s.supplied_payment_id, m.supplied_by_participant_id AS supplied_by_id,
+                       m.for_participant_id AS supplied_for_id, m.cents AS supplied_cents,
+                       m.currency AS supplied_currency
+                FROM settlements s LEFT JOIN supplied_payments m ON m.id = s.supplied_payment_id
+                WHERE s.trip_id IS NOT DISTINCT FROM :trip_id
+                ORDER BY s.date, s.created_at, s.id
             '''), {"trip_id": trip_id}).mappings().all()
             paybacks = {row['id']: dict(row, bills=[]) for row in rows}
             # Who paid each row's bill, even a deleted one (ADR-0052). A deleted bill drops

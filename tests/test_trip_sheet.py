@@ -715,3 +715,42 @@ async def test_paybacks_tab_missing_only_prints(writing, monkeypatch, capsys):
     await sheet.refresh_trip_sheet(7)
     assert [r for r in requests if "Paybacks" in r.url.path] == [requests[-1]]
     assert capsys.readouterr().out.endswith("Paybacks tab not updated for trip 7: HTTP 400: no tab\n")
+
+
+def test_supplied_money_is_shown_once_and_never_credited_to_a_relative():
+    """#200: Bob (Blue) supplied 7.00 for the Reds' line to Alice: two paybacks, one record.
+    Dave's name is on them, but Dave helped nobody, and no SGD bill is needed to show it."""
+    names, families = {**NAMES, 4: "Dave", 5: "Erin"}, {2: "Blue", 4: "Red", 5: "Red"}
+    entries = [bill(currency="AUD", amount=500, splits={4: 300, 5: 200}),
+               bill("idr", currency="IDR", amount=9000, splits={5: 9000})]
+    link = dict(supplied_payment_id=42, supplied_by_id=2, supplied_for_id=4, supplied_cents=700,
+                supplied_currency="SGD")
+    settlements = [payback(500, from_id=4, currency="AUD", date="2026-11-23", **link),
+                   payback(9000, from_id=4, currency="IDR", date="2026-11-23", **link)]
+    rows = sheet.payback_rows("Beach", entries, settlements, families, names, NOW)
+    assert rows[6:8] == [["Red family", "Bob", 7.0, "SGD", "1, 2"] + [""] * 6, [""] * 11]
+    summary = sheet.summary_rows("Beach", entries, settlements, families, names, NOW)
+    assert ["Bob", "Red family", 7.0, "", ""] in summary
+    assert not any(row[0] == "Dave" for row in summary)
+    # Money supplied inside the family is that relative's help, not something to pay back outside.
+    inside = [{**s, "supplied_by_id": 5} for s in settlements]
+    assert sheet.payback_rows("Beach", entries, inside, families, names, NOW)[5][0] == "Nobody paid for another family."
+    assert ["Erin", "Dave", 7.0, "", ""] in sheet.summary_rows("Beach", entries, inside, families, names, NOW)
+    # The settle tab's own check still agrees with /trip_bals.
+    from decimal import Decimal
+    settle = sheet.settle_rows("Beach", entries, settlements, families, names,
+                               {"AUD": Decimal(1), "IDR": Decimal(100)}, NOW)
+    assert not any("⚠️" in str(cell) for row in settle for cell in row)
+
+
+def test_paybacks_screen_names_the_supplier():
+    """/trip_bals "View paybacks": whose money it was on each payback, the total once, in SGD."""
+    from app.services.balances import balance_currencies, trip_payback_lines
+    names, families = {**NAMES, 4: "Dave"}, {2: "Blue", 4: "Red"}
+    entries = [bill(currency="AUD", splits={4: 500})]
+    settlements = [payback(500, from_id=4, currency="AUD", date="2026-11-23", supplied_payment_id=42,
+                           supplied_by_id=2, supplied_for_id=4, supplied_cents=450, supplied_currency="SGD")]
+    assert balance_currencies(entries, settlements, []) == ["AUD", "SGD"]
+    assert trip_payback_lines(entries, names, families, "AUD", settlements)[0] == (
+        "• Dave paid Alice AUD 5.00, 23 Nov, with Bob's money")
+    assert "• Bob paid SGD 4.50 for Red family" in trip_payback_lines(entries, names, families, "SGD", settlements)

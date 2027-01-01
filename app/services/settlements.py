@@ -1,5 +1,6 @@
 """Paybacks: validate money, write one record, and build plain-text cards."""
 import re
+from contextlib import nullcontext
 
 from sqlalchemy import text
 
@@ -12,7 +13,8 @@ from app.services.currencies import ISO_4217
 def add_settlement(*, from_id, to_id, clears_amount, clears_currency, paid_amount,
                    paid_currency, date, source, idempotency_key, trip_id=None,
                    entered_by_participant_id=None, note=None, for_id=None, bills=(),
-                   fx_rate=None, fx_rate_date=None, fx_source=None, needs_statement_check=False) -> bool:
+                   fx_rate=None, fx_rate_date=None, fx_source=None, needs_statement_check=False,
+                   supplied_payment_id=None, conn=None) -> bool:
     """Insert once, returning False for a retry already saved; database errors propagate.
 
     Callers supply decimal amounts, as text where possible. Both pass through the same
@@ -21,6 +23,8 @@ def add_settlement(*, from_id, to_id, clears_amount, clears_currency, paid_amoun
     they do not pass through dollars_to_cents. Only receiver-paid rows use the cash amount;
     balanced offset rows clear middle people's bills without moving money. payer_id is
     validation metadata only and is never stored. Excess cash remains an overpayment.
+    supplied_payment_id links to who supplied the money (add_supplied_payment), if not from_id.
+    With `conn`, the caller owns the transaction and commits, so several paybacks save together.
     """
     clears_cents = dollars_to_cents(clears_amount)
     paid_cents = dollars_to_cents(paid_amount)
@@ -60,17 +64,18 @@ def add_settlement(*, from_id, to_id, clears_amount, clears_currency, paid_amoun
                   paid_currency=paid_currency, date=date, source=source, note=note,
                   entered_by_participant_id=entered_by_participant_id, idempotency_key=idempotency_key,
                   fx_rate=fx_rate, fx_rate_date=fx_rate_date, fx_source=fx_source,
-                  needs_statement_check=needs_statement_check)
-    with get_connection() as conn:
+                  needs_statement_check=needs_statement_check, supplied_payment_id=supplied_payment_id)
+    own = conn is None
+    with (get_connection() if own else nullcontext(conn)) as conn:
         result = conn.execute(text('''
             INSERT INTO settlements (
                 trip_id, from_participant_id, to_participant_id, for_participant_id, clears_cents, clears_currency,
                 paid_cents, paid_currency, date, source, note, entered_by_participant_id, idempotency_key,
-                fx_rate, fx_rate_date, fx_source, needs_statement_check
+                fx_rate, fx_rate_date, fx_source, needs_statement_check, supplied_payment_id
             ) VALUES (
                 :trip_id, :from_id, :to_id, :for_id, :clears_cents, :clears_currency,
                 :paid_cents, :paid_currency, :date, :source, :note, :entered_by_participant_id, :idempotency_key,
-                :fx_rate, :fx_rate_date, :fx_source, :needs_statement_check
+                :fx_rate, :fx_rate_date, :fx_source, :needs_statement_check, :supplied_payment_id
             ) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id
         '''), params)
         inserted = result.rowcount == 1
@@ -82,8 +87,39 @@ def add_settlement(*, from_id, to_id, clears_amount, clears_currency, paid_amoun
                 VALUES (:settlement_id, :transaction_id, :for_id, :cents)
             '''), [dict(settlement_id=settlement_id, transaction_id=bill['transaction_id'],
                        for_id=bill['for_id'], cents=bill['cents']) for bill in bills])
-        conn.commit()
+        if own:
+            conn.commit()
     return inserted
+
+
+def add_supplied_payment(*, trip_id, supplied_by_id, for_id, to_id, cents, currency, date,
+                         idempotency_key, conn, entered_by_participant_id=None) -> int:
+    """Record who supplied the money for a family's paybacks, and return the record's id (#200).
+
+    The paybacks themselves are saved as the owing family paying, so balances never read this.
+    It only says whom the family pays back outside the bot. It always shares the caller's
+    transaction with the paybacks that link to it: saved apart, a half-finished card redone
+    after a restart would record the same money twice. A retry finds it again by its key.
+    """
+    if type(cents) is not int or cents <= 0:
+        raise ValueError("Supplied money must be positive whole cents")
+    if supplied_by_id in (for_id, to_id):
+        raise ValueError("Supplied money needs different people")
+    found = conn.execute(text('''
+        INSERT INTO supplied_payments (
+            trip_id, supplied_by_participant_id, for_participant_id, to_participant_id,
+            cents, currency, date, entered_by_participant_id, idempotency_key
+        ) VALUES (
+            :trip_id, :supplied_by_id, :for_id, :to_id,
+            :cents, :currency, :date, :entered_by_participant_id, :idempotency_key
+        ) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id
+    '''), dict(trip_id=trip_id, supplied_by_id=supplied_by_id, for_id=for_id, to_id=to_id,
+              cents=cents, currency=currency, date=date, idempotency_key=idempotency_key,
+              entered_by_participant_id=entered_by_participant_id)).scalar_one_or_none()
+    if found is None:
+        found = conn.execute(text("SELECT id FROM supplied_payments WHERE idempotency_key = :key"),
+                             dict(key=idempotency_key)).scalar_one()
+    return found
 
 
 def is_overpayment(clears_cents: int, suggested_cents: int) -> bool:
